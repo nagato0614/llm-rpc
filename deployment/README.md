@@ -11,6 +11,8 @@ Linux: /home/toru/project/llm/nano-mac-rpc/src-cache
 
 The existing runtime scripts run from the sibling `scripts/` directory outside this Git checkout. They retain paths and assumptions for these two machines; a fresh installation needs its own model files, SSH setup, and build environment. See `OPERATIONS.md` for those existing runtime operations.
 
+The consolidated experiment report is [RESULT.md](../RESULT.md) at the repository root. Earlier detailed reports are retained here as historical records.
+
 ## Share source
 
 On the Mac, commit completed changes and push `main` to `origin`. On either machine, first inspect local changes and then pull:

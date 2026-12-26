@@ -20,7 +20,7 @@ Nano専用Codexを使う場合は、起動完了後に次を実行します。
 python3 /Users/toru/project/llm/nano-rpc/scripts/codex-nano.py -C /Users/toru/project/llm
 ```
 
-起動が失敗した場合、独立した起動ガードがLinux単体の通常パラメータへ復旧します。GPU確保だけでは成功判定せず、検証結果は `RESULTS.md` を参照してください。
+起動が失敗した場合、独立した起動ガードがLinux単体の通常パラメータへ復旧します。GPU確保だけでは成功判定せず、統合結果は [RESULT.md](../RESULT.md)（[GitHub版](https://github.com/nagato0614/llm-rpc/blob/main/RESULT.md)）、初期試験の詳細は `RESULTS.md` を参照してください。
 
 常用候補はコンテキスト65536、既定出力上限32768（`--predict`）、Linux RPCのCPU 4スレッドです。両GPUの計算参加は確認できましたが、速度はLinux単体より低下しています。比較用のCPU 8スレッド設定も `configs/mac-host-cpu8.json` に保存しています。設定変更は利用中のCodexを終了してから行ってください。自動ログイン起動は登録しておらず、このコマンドで必要時に起動します。
 
