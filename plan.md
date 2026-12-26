@@ -31,11 +31,7 @@ Linux側の連続層を一つの実行単位にし、その内部のルーティ
 
 RPC14では重みのLinux RAM→CUDAコピーをLinux内で行える。しかしキャッシュ選択・LRU制御や実行の調整はMac側に残る。短いubatchの累計ヒット率94.35%でも高速化せず、細かなグラフ実行・同期・制御通信が増えた。各要因の時間寄与はまだ完全には分離していない。
 
-### 現在のキャッシュ試験経路
-
-![現在のキャッシュ経路](docs/nano-plan/current-sequence.svg)
-
-PlantUML原本: [current-sequence.puml](docs/nano-plan/current-sequence.puml)。図は主要な依存関係を示す概念図であり、個々のRPCパケットと1対1に対応するトレースではない。
+現状のキャッシュ試験と提案の実行経路は、[同じ1 ubatchの比較](#4-現状と提案のシーケンス比較)を参照。
 
 ## 3. 提案する配置と役割
 
@@ -61,62 +57,60 @@ PlantUML原本: [architecture.puml](docs/nano-plan/architecture.puml)。青はMa
 
 共有エキスパートは「モデル全体に一つだけの実行拠点」という意味ではない。MoE層の共有経路と、512候補からトークンごとに10個を選ぶ経路を、その層の実行側で合成する。一つのエキスパート行列をMacとLinuxに分割する設計ではない。
 
-### ライフラインの定義
+### シーケンス図の実行主体
 
-シーケンス図の箱は実行場所、縦線は以下の主体を表す。実線矢印は依頼・データ送信、破線矢印は結果・完了を表す。矢印の種類だけで、実装上の同期／非同期APIを確定するものではない。
-
-#### 実行区間（activate）の読み方
-
-両シーケンス図は、各処理の開始・完了に対応する `activate`／`deactivate` を明示する。縦の破線は主体の存在、太い色付きの棒はその依頼における処理・待機・転送の区間を表す。サーバーが生存している全時間を「計算中」として塗らない。
-
-| 表示 | 意味 | 開始・終了の境界 |
-|---|---|---|
-| 緑 `#B7E4C7` | CPUの制御・計算、またはGPUの演算区間 | 処理の開始から、その処理の完了まで |
-| 灰 `#E5E7EB` | 未完了の呼出し・リクエストを保持して結果を待つ区間 | 呼出し受付から応答完了まで。CPUを占有し続ける意味ではない |
-| 黄 `#FFE3A3` | LAN転送、Linux RAM→CUDA等のデータ配置、GPUメモリの準備・解放 | 転送・メモリ操作の開始から完了まで |
-| 色付きの棒がない破線 | この依頼について実行区間外 | プロセス終了、GPU電源断、機器全体のアイドルを意味しない |
-
-Host／Workerは、外側の灰色の棒で呼出しの継続を示し、その内側の緑色の棒で実際に制御処理を行う区間を分ける。GPUへの依頼後は内側の緑を閉じ、GPUの緑または黄色と、呼出し側の灰色を並べる。GPU完了後に制御へ戻る際、内側の緑を再開する。
-
-Tunnelの黄色の棒は送信方向・返信方向で別々に閉じる。Linuxの計算結果を待つ間、Tunnelを連続した転送中として表示しない。ExpertCPUの緑も、CPU担当の計算を受け付けた時点から結果を返す時点までに限定する。
-
-| 判断したい区間 | 現行の図 | 提案の図 |
-|---|---|---|
-| Macがキャッシュを判断 | Hostの緑。Linuxの該当呼出しの棒はいったん終了 | 後半ループではHostは灰色、Workerが緑で判断 |
-| Linux GPUが演算 | CUDAが緑、呼出し側Workerは灰色 | 同左。GPU完了の返信でCUDAの緑を閉じる |
-| Linux CPUがエキスパートを計算 | ExpertCPUが緑、Workerは灰色 | 同左。CPU結果の後に黄色の転送、緑のGPU合成へ進む |
-| MacとLinuxの通信 | 各RPCの送信・返信でTunnelが黄色 | ブロック入口・出口で黄色、後半層ループの内部には転送棒を置かない |
-| CodexがAPI応答を待つ | Codexは灰色、送信・トークン受信処理のみ緑 | 同左。生成終了の受信後に灰色も閉じる |
-
-これらは処理責任と完了境界を示す概念図で、棒の縦の長さは実測時間・CPU使用率ではない。GPUキュー待ち・OSスケジューリングの長さも表していない。まず依存関係を直列に描き、CPU／CUDAの並列化が実装・検証されたときに、その重なる区間を別途記載する。現在の実行の重なりを計測済みと主張するものではない。
-
-| ライフライン | 実体と生存期間 | 担当 |
-|---|---|---|
-| `Codex` | Mac上のNano専用Codexプロセス。利用セッション中 | ファイル操作・ツール実行とローカルAPIへの依頼 |
-| `Host` | Macのllama-serverのCPU制御部。サーバー稼働中 | リクエスト管理、tokenize、全体のdecode、サンプリング、応答 |
-| `Metal` | 同じMacサーバーが使うMetalキュー／GPU | Mac配置層と出力ヘッドの本体計算 |
-| `Tunnel` | Mac sshとLinux sshdが作る転送路。接続中 | LAN転送のみ。推論・キャッシュ判断は行わない |
-| `Worker` | Linux RPCサーバーに追加予定の実行部。サーバー稼働中 | Linuxブロック、キャッシュ状態、グラフ、KV、ローカル同期を管理 |
-| `ExpertCPU` | 同じLinuxプロセス内のCPU計算スレッド群 | CPUに割り当てたエキスパートの行列計算。Workerとは役割を分けて表示 |
-| `CUDA` | 同じLinuxプロセスが使うCUDAキュー／A4000 | Attention・共有FFN・キャッシュ上のエキスパート・合成等 |
+| 主体 | 実体と担当 |
+|---|---|
+| `Codex` | MacのNano専用Codex。ローカルAPIへ生成を依頼し、応答を受信 |
+| `Host` | Macのllama-serverのCPU制御部。全体のdecode制御、サンプリング、応答 |
+| `Metal` | MacのGPUキュー。前半層と出力ヘッドの計算 |
+| `Tunnel` | Mac sshとLinux sshdによる転送路。推論やキャッシュ判断は行わない |
+| `Worker` | Linux RPCサーバーのCPU制御・実行部。現状は個々のRPCを処理し、提案では後半ブロックとキャッシュも管理 |
+| `ExpertCPU` | 同じLinuxプロセス内のCPU計算スレッド群。CPUに割り当てたエキスパートを計算 |
+| `CUDA` | 同じLinuxプロセスが使うRTX A4000のGPUキュー。後半のAttention・共有FFN・GPU担当のエキスパート・合成など |
 
 Workerは2台目の推論APIでも別のLLMでもない。現行ggml-rpcにこのブロック実行機能は存在せず、通常のグラフRPCを送るだけでは自動的にLinuxへキャッシュ制御が移ることもない。
 
-## 4. 提案する1トークン／ubatchの処理
+## 4. 現状と提案のシーケンス比較
 
-![Linux内で完結するブロック実行](docs/nano-plan/proposed-sequence.svg)
+両図とも、**テキストの1 ubatch**（decodeでは通常1トークン）の埋め込み取得から出力までを、同じ7主体・同じ工程番号で示す。「現状」は実験した**RPC14のMoEキャッシュ有効構成**であり、キャッシュ無効の常用候補や現在の稼働状態を指すものではない。「提案」は段階Cの到達案で、未実装。
 
-PlantUML原本: [proposed-sequence.puml](docs/nano-plan/proposed-sequence.puml)。`REGISTER_BLOCK`／`RUN_BLOCK`等は提案する論理操作名であり、既存CLI・既存RPCコマンドではない。
+生成依頼はリクエスト全体の文脈を示す。ubatchごとにCodexからAPIを呼び直すわけではない。モデル登録、sessionの作成・再利用・解放、後続ubatchは両図とも比較本体に入れない。生存期間は[第5節](#生存期間と障害)を参照。
 
-1. Macが入力をtokenizeし、既存配置の埋め込みを用意する。テキスト埋め込みがLinux CPUにある間は、その取得の往復が別に必要。
-2. Metalが前半層を計算する。
-3. Macが前半層の出力と位置・sequence等のメタデータを、SSHトンネル経由でLinuxブロックへ渡す。
-4. Linux内で後半の連続層を処理する。MoE層ではCUDA上でルーティングし、必要なID・係数をLinux内で参照してキャッシュを判断する。
-5. キャッシュヒットはCUDAで計算。ミスは、Linux RAM→CUDAへ格納して計算する経路と、Linux CPUで計算する経路に割り当てる。CPU担当にした分を同時にCUDAでも二重計算しない。
-6. CUDA担当分・CPU担当分・共有FFNの結果を、モデルの本来の順序・係数に従って合成する。次層の入力もLinux内に保持する。
-7. 最後の隠れ状態と完了メタデータをMacへ返す。Metalで出力ヘッドを計算し、Macでサンプリングしてストリーミング応答する。
+| 工程 | 現状：RPC14キャッシュ試験 | 提案：Linuxブロック実行 |
+|---|---|---|
+| 01 埋め込み取得・02 前半層 | Linux CPUから埋め込みを取得し、Metalで層0～15を計算 | 共通。埋め込みの往復は残る |
+| 03 後半層への入力 | 境界の隠れ状態をRPCで配置 | 隠れ状態と位置などを `RUN_BLOCK` で送る |
+| 04 層の前段・06 層の完了 | Hostが層ごとのグラフ実行・依存関係を調整し、RPCで指示 | WorkerがLinux内で実行を手配。**Hostは07の結果を待つ** |
+| 05.1 選択IDを取得 | MoE層の選択IDをMacへ戻す | Linux内で参照 |
+| 05.2 キャッシュ判断・LRU更新 | **Host（Mac）**がGPU担当・CPU担当とスロットを決め、RPCで指示 | **Worker（Linux）**が同じ判断を行い、Linux内で指示 |
+| 05.3 重みコピー・05.4 GPU担当の計算・05.5 CPU担当の計算 | 必要なRAM→CUDA転送、GPU／CPU担当の計算、CPU結果のLinux内転送 | 共通。Linux内の計算工程を同じID・条件で示す |
+| 07 後半層からの出力 | Hostが最後の隠れ状態を取得するRPCを送る | Workerがブロックの実行結果として隠れ状態を返す |
+| 08 出力ヘッド・応答 | 必要な位置でMetalがlogitsを計算し、Hostがサンプリング・応答 | 共通 |
 
-定常時は、後半ブロックの1回の実行につき入口と出口の1組の交換を狙う。初期化・埋め込み・制御・障害処理の通信は別。SSH/TCPのパケット数が2個になる意味ではない。エキスパートID・LRU・個々のキャッシュコピーをMacとの往復にしない。
+**図の読み方:** 両図の同じ工程IDを対応させて比較する。01・02・08と05.3～05.5は共通処理、03～07の制御場所・通信が変更点。特に太字の05.2がHostからWorkerへ移る。緑はCPU制御・CPU計算／GPU演算、黄はLAN転送／GPUへのデータ配置。`activate`／`deactivate` はこの実行・転送区間の開始と完了だけに使い、灰色の待機棒と縦のライフラインは表示しない。
+
+依頼後、対応する結果が戻るまで制御が描かれていなければ、その依頼について待機している。主体の列に棒がないことは、プロセス終了や機器全体のアイドルを意味しない。Tunnelの黄は送信と返信ごとに終わり、Linuxでの計算中は続かない。提案の04～06ではHost・Metal・Tunnelに実行棒がなく、Worker・ExpertCPU・CUDAだけが処理する。
+
+実線矢印は依頼・データ送信、開いた矢じりは図で明示した非同期送信、破線矢印は結果・完了。非同期イベントに独立した列は設けず、既存の主体間で完了境界を示す。Linux内のコピー完了は後続処理の依存関係であり、RPC14でコピーごとにMacへ応答を返す意味ではない。矢印は処理のまとまりを示し、RPCパケットの実測本数とは対応しない。
+
+### 現状：RPC14・MoEキャッシュ試験
+
+![現状：Macが後半層の細かなRPCとキャッシュ判断を制御](docs/nano-plan/current-sequence.svg)
+
+PlantUML原本: [current-sequence.puml](docs/nano-plan/current-sequence.puml)。
+
+### 提案：Linux後半ブロック
+
+![提案：Linuxが後半ブロックとキャッシュを制御し、Macは結果を待つ](docs/nano-plan/proposed-sequence.svg)
+
+PlantUML原本: [proposed-sequence.puml](docs/nano-plan/proposed-sequence.puml)。
+
+定常時の目標は、**後半ブロック1回につき03の入力と07の出力の1組**。埋め込み・初期化・session管理・障害処理の通信は別で、1トークン全体が必ず1往復になるわけではない。`REGISTER_BLOCK`、`OPEN_SESSION`、`RUN_BLOCK`、`RELEASE_SESSION` は提案上の論理操作名で、既存のCLI・RPCではない。
+
+提案では、MoE層の選択ID・係数と層間の中間値をLinux内に保持する。GPU担当とCPU担当は重複させず、共有FFNも含めてモデル本来の演算順と係数で合成する。
+
+図は依存関係を直列に示した概念図で、棒の長さは実測時間・CPU使用率・GPUキュー待ちを表さない。複数のCPU／GPU処理の並行実行は、計測で確認するまで描かない。
 
 境界の隠れ状態は片道おおむね `ubatchのトークン数 × hidden dimension × 要素バイト数`。実際にはshape・dtype・メタデータ・転送形式も記録する。長いprefillではこのサイズも増えるため、decodeで有利でも入力処理まで速くなるとは仮定しない。
 
@@ -206,7 +200,14 @@ PlantUML原本: [proposed-sequence.puml](docs/nano-plan/proposed-sequence.puml)�
 図の原本は `docs/nano-plan/*.puml`。GitHubでそのまま読めるよう、PlantUMLから生成したSVGも同じ場所に保存する。PlantUMLがある環境ではリポジトリ直下で次を実行する。
 
 ```bash
+plantuml -checkonly -charset UTF-8 docs/nano-plan/*.puml
 plantuml -tsvg -charset UTF-8 docs/nano-plan/*.puml
+```
+
+描画確認用のPNGはGit管理外へ生成する。長い図が切れないよう上限を指定し、両図の同じ工程ID、緑・黄の開始と完了、待機中に棒が続かないことを実際の画像で確認する。
+
+```bash
+PLANTUML_LIMIT_SIZE=8192 plantuml -tpng -charset UTF-8 -o /tmp/nano-plan-preview docs/nano-plan/*.puml
 ```
 
 既存の実験結果は[RESULT.md](RESULT.md)、forkの範囲は[FORK.md](FORK.md)、起動・停止・復旧は[操作手順](deployment/OPERATIONS.md)を参照。

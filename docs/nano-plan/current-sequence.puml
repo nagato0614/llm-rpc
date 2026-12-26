@@ -1,19 +1,17 @@
 @startuml
-title 現在のRPC14キャッシュ試験：処理・完了待ち・転送を区別（概念図）
+title 現状：RPC14・MoEキャッシュ試験（1 ubatch）
 hide footbox
-autonumber
 skinparam shadowing false
 skinparam defaultFontName Hiragino Sans
 skinparam defaultFontSize 13
 skinparam sequenceMessageAlign center
-skinparam maxMessageSize 70
+skinparam sequenceLifeLineBorderColor transparent
 
 legend top left
-|<#B7E4C7> 緑 | CPU制御・CPU計算／GPUカーネルの処理区間 |
-|<#E5E7EB> 灰 | 呼出しを保持して完了待ち（CPU占有を意味しない） |
-|<#FFE3A3> 黄 | LAN転送／GPUへのデータ配置・メモリ操作 |
-細い破線のみ：この依頼の実行区間外。プロセスの終了ではない。
-縦の長さは所要時間・負荷の実測値ではない。
+|<#B7E4C7> 緑 | CPU制御・CPU計算／GPU演算 |
+|<#FFE3A3> 黄 | LAN転送／GPUへのデータ配置 |
+棒は実行区間のみ。待機棒・縦のライフラインは表示しない。
+破線矢印は結果・完了。高さは実測時間ではない。
 endlegend
 
 box "Mac" #E8F1FF
@@ -23,145 +21,186 @@ participant "Metal\nMac GPUキュー" as Metal
 end box
 participant "Tunnel\nssh / sshd 転送路" as Tunnel #FFF4D6
 box "Linux：同じRPCサーバープロセス内" #EAF7EC
-participant "Worker\n既存RPC処理 CPU" as Worker
+participant "Worker\nRPCサーバー CPU制御" as Worker
 participant "ExpertCPU\nCPU計算スレッド" as ExpertCPU
 participant "CUDA\nA4000 GPUキュー" as CUDA
 end box
 
-Codex -> Codex : 生成依頼を準備
-activate Codex #E5E7EB
-activate Codex #B7E4C7
-Codex -> Host : Nanoへの生成依頼
-activate Host #E5E7EB
-deactivate Codex
-note over Host, CUDA : 埋め込み等は省略。1 ubatchの代表例を示し、後続は省略する。
-activate Host #B7E4C7
-Host -> Host : 前半の実行を準備
-Host -> Metal : 前半層を計算
-activate Metal #B7E4C7
-deactivate Host
-Metal --> Host : 前半の隠れ状態・GPU完了
-deactivate Metal
-activate Host #B7E4C7
-Host -> Tunnel : 後半への入力を送る
-activate Tunnel #FFE3A3
-deactivate Host
-Tunnel -> Worker : Linuxへ入力を転送
-deactivate Tunnel
-activate Worker #B7E4C7
-Worker -> Worker : 入力を受領・保持
-Worker --> Tunnel : 入力の受領完了
-activate Tunnel #FFE3A3
-deactivate Worker
-Tunnel --> Host : 次のRPCを実行可能
-deactivate Tunnel
-
-loop Linux後半の層（MoE層ではキャッシュ制御を含む）
-  Host -> Host : 次の制御処理を準備
+group 01 埋め込み取得［共通・後半ブロックとは別の往復］
+  Codex -> Codex : 生成依頼を準備
+  activate Codex #B7E4C7
+  Codex -> Host : Nanoへの生成依頼
+  deactivate Codex
   activate Host #B7E4C7
-  Host -> Host : 細かなグラフ実行・状態取得を準備
-  Host -> Tunnel : グラフ実行・状態取得の依頼
-  activate Tunnel #FFE3A3
+  Host -> Host : テキスト入力を処理・ubatchを用意
+  Host -> Tunnel : Linux CPU上の埋め込み取得
   deactivate Host
-  Tunnel -> Worker : RPC
-  deactivate Tunnel
-  activate Worker #E5E7EB
-  activate Worker #B7E4C7
-  Worker -> CUDA : Attention・ルーター等を実行
-  activate CUDA #B7E4C7
-  deactivate Worker
-  CUDA --> Worker : 実行結果・必要な選択情報・GPU完了
-  deactivate CUDA
-  activate Worker #B7E4C7
-  Worker --> Tunnel : 必要な状態・完了を返信
   activate Tunnel #FFE3A3
-  deactivate Worker
-  deactivate Worker
-  Tunnel --> Host : Macの制御へ戻る
+  Tunnel -> Worker : 埋め込み取得依頼
   deactivate Tunnel
-
-  activate Host #B7E4C7
-  Host -> Host : キャッシュ選択・LRU等の管理
-  Host -> Tunnel : 転送・計算・同期の指示
+  activate Worker #B7E4C7
+  Worker -> Worker : Linux RAMの埋め込みを参照
+  Worker --> Tunnel : 埋め込み
+  deactivate Worker
   activate Tunnel #FFE3A3
-  deactivate Host
-  Tunnel -> Worker : RPC
-  deactivate Tunnel
-  activate Worker #E5E7EB
-  opt GPU用に重みの転送が必要
-    Worker -> Worker : 次の制御処理を準備
-    activate Worker #B7E4C7
-    Worker -> CUDA : 必要な重みをLinux RAMからコピー
-    activate CUDA #FFE3A3
-    deactivate Worker
-    CUDA --> Worker : コピー完了
-    deactivate CUDA
-  end
-  Worker -> Worker : GPU担当の演算を準備
-  activate Worker #B7E4C7
-  Worker -> CUDA : GPU担当エキスパートを計算
-  activate CUDA #B7E4C7
-  deactivate Worker
-  CUDA --> Worker : GPU担当の計算完了
-  deactivate CUDA
-  opt CPUへ割り当てたエキスパート
-    Worker -> Worker : CPU担当の計算を準備
-    activate Worker #B7E4C7
-    Worker -> ExpertCPU : RAM原本でCPU計算
-    activate ExpertCPU #B7E4C7
-    deactivate Worker
-    ExpertCPU --> Worker : CPU結果・計算完了
-    deactivate ExpertCPU
-    activate Worker #B7E4C7
-    Worker -> CUDA : CPU結果を転送
-    activate CUDA #FFE3A3
-    deactivate Worker
-    CUDA --> Worker : 結果の転送完了
-    deactivate CUDA
-  end
-  Worker -> Worker : 合成の依存関係を確認・実行準備
-  activate Worker #B7E4C7
-  Worker -> CUDA : 結果を合成・層の残りを実行
-  activate CUDA #B7E4C7
-  deactivate Worker
-  CUDA --> Worker : 層の完了
-  deactivate CUDA
-  activate Worker #B7E4C7
-  Worker --> Tunnel : 次の制御に必要な結果を返信
-  activate Tunnel #FFE3A3
-  deactivate Worker
-  deactivate Worker
-  Tunnel --> Host : Macが次を調整
+  Tunnel --> Host : 埋め込み取得完了
   deactivate Tunnel
 end
 
-Host -> Host : 出力ヘッドの実行を準備
-activate Host #B7E4C7
-Host -> Metal : 最終正規化・出力ヘッド
-activate Metal #B7E4C7
-deactivate Host
-Metal --> Host : logits・GPU完了
-deactivate Metal
-activate Host #B7E4C7
-Host -> Host : サンプリング
-Host --> Codex : 生成トークン
-activate Codex #B7E4C7
-deactivate Host
-Codex -> Codex : トークンを受信・表示
-deactivate Codex
-... 後続ubatchは省略。生成が終了するまでCodex・Hostの灰色区間は続く ...
-Host -> Host : 応答終了処理を開始
-activate Host #B7E4C7
-Host --> Codex : 生成終了
-activate Codex #B7E4C7
-deactivate Host
-deactivate Host
-Codex -> Codex : 応答の受信処理を完了
-deactivate Codex
-deactivate Codex
-note over Host, CUDA
-Macの灰色区間中も、Linuxの該当する緑・黄色区間は進む。
-Linuxの制御・計算が止まってMacのLRU判断を待つ区間もある。
-図は依存関係を直列化した概念図。実際の重なり・所要時間の計測ではない。
+group 02 前半層（0～15）［共通］
+  Host -> Host : Metal実行を準備
+  activate Host #B7E4C7
+  Host -> Metal : 前半層を計算
+  deactivate Host
+  activate Metal #B7E4C7
+  Metal --> Host : 境界の隠れ状態・GPU完了
+  deactivate Metal
+end
+
+group 03 後半層への入力
+  Host -> Host : 境界の隠れ状態を準備
+  activate Host #B7E4C7
+  Host -> Tunnel : 後半層の入力を配置するRPC
+  deactivate Host
+  activate Tunnel #FFE3A3
+  Tunnel -> Worker : 境界の隠れ状態を転送
+  deactivate Tunnel
+  activate Worker #B7E4C7
+  Worker -> Worker : 入力の配置を処理
+  deactivate Worker
+  ||12||
+end
+
+note over Host, Metal
+  04～06：Hostが層ごとに制御。
+  05.2のキャッシュ判断もMac。
 end note
+
+loop Linux後半の各層（16～39）
+  group 04 層の前段
+    Host -> Host : 前段のグラフを準備
+    activate Host #B7E4C7
+    Host ->> Tunnel : グラフ実行を送信
+    deactivate Host
+    activate Tunnel #FFE3A3
+    Tunnel ->> Worker : 実行指示を転送
+    deactivate Tunnel
+    Worker -> Worker : 層の前段を手配
+    activate Worker #B7E4C7
+    Worker -> CUDA : Attention、MoE層ではルーター・共有FFN等
+    deactivate Worker
+    activate CUDA #B7E4C7
+    CUDA --> Worker : 前段のGPU完了・MoE層の選択情報
+    deactivate CUDA
+  end
+  opt 05 MoE：キャッシュ判断・エキスパート計算
+    Host -> Host : 選択IDの取得を準備
+    activate Host #B7E4C7
+    Host -> Tunnel : 05.1 選択IDを取得［Macへ転送］
+    deactivate Host
+    activate Tunnel #FFE3A3
+    Tunnel -> Worker : 取得・同期のRPC
+    deactivate Tunnel
+    activate Worker #B7E4C7
+    Worker --> Tunnel : 選択ID・取得完了
+    deactivate Worker
+    activate Tunnel #FFE3A3
+    Tunnel --> Host : 選択IDがMacへ戻る
+    deactivate Tunnel
+    activate Host #B7E4C7
+    Host -> Host : **05.2 キャッシュ判断・LRU更新［Mac］**\nGPU担当とCPU担当を割り当て
+    Host ->> Tunnel : スロット表・コピー・計算等の指示
+    deactivate Host
+    activate Tunnel #FFE3A3
+    Tunnel ->> Worker : 複数のRPCをまとめて表示
+    deactivate Tunnel
+    note over Tunnel, CUDA
+      RPC14の順序付き非同期コピーはコピーごとの応答なし。
+      コピー完了の矢印はLinux内の依存関係。
+    end note
+    opt 05.3 重みコピー［共通：GPU担当のmiss時］
+      Worker -> Worker : 重みコピーを手配
+      activate Worker #B7E4C7
+      Worker -> CUDA : Linux RAM原本からCUDAキャッシュへ
+      deactivate Worker
+      activate CUDA #FFE3A3
+      CUDA --> Worker : 重みコピー完了
+      deactivate CUDA
+    end
+    opt 05.4 GPU担当の計算［共通：担当あり］
+      Worker -> Worker : GPU担当の実行を手配
+      activate Worker #B7E4C7
+      Worker -> CUDA : キャッシュ上のGPU担当を計算
+      deactivate Worker
+      activate CUDA #B7E4C7
+      CUDA --> Worker : GPU担当の計算完了
+      deactivate CUDA
+    end
+    opt 05.5 CPU担当の計算［共通：担当あり・GPU担当と重複なし］
+      Worker -> Worker : CPU担当の実行を手配
+      activate Worker #B7E4C7
+      Worker -> ExpertCPU : Linux RAM原本でCPU担当を計算
+      deactivate Worker
+      activate ExpertCPU #B7E4C7
+      ExpertCPU --> Worker : CPU結果・計算完了
+      deactivate ExpertCPU
+      activate Worker #B7E4C7
+      Worker -> CUDA : CPU結果をLinux内で転送
+      deactivate Worker
+      activate CUDA #FFE3A3
+      CUDA --> Worker : CPU結果の転送完了
+      deactivate CUDA
+    end
+  end
+  group 06 層の完了
+    Host -> Host : 残りのグラフ・依存関係を調整
+    activate Host #B7E4C7
+    Host ->> Tunnel : 残りのグラフ実行等を送信
+    deactivate Host
+    activate Tunnel #FFE3A3
+    Tunnel ->> Worker : 実行指示を転送
+    deactivate Tunnel
+    Worker -> Worker : 層を完了するグラフを手配
+    activate Worker #B7E4C7
+    Worker -> CUDA : 層の残りを計算（MoE層は結果を合成）
+    deactivate Worker
+    activate CUDA #B7E4C7
+    CUDA --> Worker : 層の完了・次層の入力
+    deactivate CUDA
+  end
+end
+
+group 07 後半層からの出力
+  Host -> Host : 最後の隠れ状態の取得を準備
+  activate Host #B7E4C7
+  Host -> Tunnel : 最後の隠れ状態を取得
+  deactivate Host
+  activate Tunnel #FFE3A3
+  Tunnel -> Worker : 結果取得のRPC
+  deactivate Tunnel
+  activate Worker #B7E4C7
+  Worker --> Tunnel : 最後の隠れ状態
+  deactivate Worker
+  activate Tunnel #FFE3A3
+  Tunnel --> Host : 出力の受領・後半層の完了
+  deactivate Tunnel
+end
+
+opt 08 出力ヘッド・応答［共通：logits・生成出力が必要な位置］
+  Host -> Host : 出力ヘッドの実行を準備
+  activate Host #B7E4C7
+  Host -> Metal : 最終正規化・出力ヘッド
+  deactivate Host
+  activate Metal #B7E4C7
+  Metal --> Host : logits・GPU完了
+  deactivate Metal
+  activate Host #B7E4C7
+  Host -> Host : サンプリング
+  Host --> Codex : 生成トークン
+  deactivate Host
+  activate Codex #B7E4C7
+  Codex -> Codex : 受信・表示
+  deactivate Codex
+  ||12||
+end
 @enduml
