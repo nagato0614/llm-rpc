@@ -13,6 +13,8 @@ The existing runtime scripts run from the sibling `scripts/` directory outside t
 
 The consolidated experiment report is [RESULT.md](../RESULT.md) at the repository root. Earlier detailed reports are retained here as historical records.
 
+For the Linux decode benchmark, measured configurations, and launch command, see [Nano decode performance](DECODE-PERFORMANCE.md).
+
 ## Share source
 
 On the Mac, commit completed changes and push `main` to `origin`. On either machine, first inspect local changes and then pull:
