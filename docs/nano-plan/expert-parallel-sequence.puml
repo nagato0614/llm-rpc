@@ -13,6 +13,7 @@ skinparam sequenceArrowThickness 1.5
 skinparam sequenceMessageAlign left
 skinparam sequenceLifeLineBorderColor #FFFFFF
 skinparam sequenceLifeLineBorderThickness 2
+skinparam sequenceLifeLineBackgroundColor #FFFFFF
 skinparam lifelineStrategy solid
 skinparam participantBackgroundColor #000000
 skinparam participantBorderColor #FFFFFF
@@ -39,57 +40,87 @@ sequenceDiagram {
 </style>
 
 legend top left
-白の縦実線：主体のライフライン。上から下まで途切れず表示。
+細い白の縦実線：主体のライフライン。上から下まで途切れず表示。
+太い白の実行バー：呼び出しの開始～完了。結果待ちも含む。
 開いた矢じり（->>）：非同期起動。起動元はジョブの完了を待たない。
 閉じた矢じり（->）：呼び出し元が結果を待つ。破線（-->）：結果の返却。
 完了前のジョブを待つ場合の例。結果がget()より前に揃う場合もある。
 3担当の開始を揃えるバリアはない。選択IDがない担当は計算を省略。
-Metal担当Jobと主経路は同じMac GPUを使用。RPC側の同期も実測へ影響する。
+「並行」枠：Linux担当の依頼が未完了でもMac主経路を進める。
+バーはGPU占有時間ではない。Metal／RPC側の同期・待機も含む。
 get()は新しい計算の依頼ではなく、起動済みJobの結果取得。
 「合流」では全担当の結果が揃うまでHostが待つ。
 合流後の合計はHost内部で元のtop-k順・全体係数を使う。
-高さは実測時間ではない。内部処理・実行棒・細かなRPC往復は省略。
+高さは実測時間ではない。自己矢印の内部処理・細かなRPC往復は省略。
 endlegend
 
 participant "Mac制御\n本体グラフ・合流" as Host
 participant "CUDA担当Job\nMac worker＋future" as CudaJob
 participant "Metal担当Job\nMac worker＋future" as MetalJob
 participant "CPU担当Job\nMac worker＋future" as CpuJob
-participant "Mac Metal\n同じGPUの各キュー" as Metal
-participant "Linux CUDA\nA4000・固定バンク" as CUDA
-participant "Linux CPU\n固定RAMバンク" as CPU
+participant "Mac Metal\nGPU backend" as Metal
+participant "Linux CUDA\nGPU backend／RPC14" as CUDA
+participant "Linux CPU\nCPU backend／RPC14" as CPU
 
+activate Host #FFFFFF
 Host -> Metal : ルーター・latent\n入力射影を1回実行
+activate Metal #FFFFFF
 Metal --> Host : 入力z・全体top-k ID\n全体の係数
+deactivate Metal
 
 Host ->> CudaJob : 非同期起動\n担当ID 128～255
+activate CudaJob #FFFFFF
 Host ->> MetalJob : 非同期起動\n担当ID 0～127
+activate MetalJob #FFFFFF
 Host ->> CpuJob : 非同期起動\n担当ID 256～511
+activate CpuJob #FFFFFF
 
 CudaJob -> CUDA : RPC14＋SSH経由\n入力・担当IDを配置\n担当演算・結果取得\nworkerが完了を待つ
+activate CUDA #FFFFFF
 MetalJob -> Metal : 固定担当の\nエキスパート演算\nworkerが完了を待つ
+activate Metal #FFFFFF
+Metal --> MetalJob : 個別出力が到着\nJobの結果を保持
+deactivate Metal
 CpuJob -> CPU : RPC14＋SSH経由\n入力・担当IDを配置\n担当演算・結果取得\nworkerが完了を待つ
+activate CPU #FFFFFF
 
-Host -> Metal : 同じ層のAttention・\n共有経路を実行\n担当Jobの完了は待たない
-Metal --> Host : 主経路の結果
+group 並行
+  Host -> Metal : 同じ層のAttention・\n共有経路を実行\nLinux担当の結果は待たない
+  activate Metal #FFFFFF
+  note right of CPU
+    Linux担当も結果未取得。
+    その間にMac主経路を進める。
+  end note
+  Metal --> Host : 主経路の結果
+  deactivate Metal
+end
 
 group 合流
   Host -> MetalJob : 同期待ち：future[0].get()\n未完了ならブロック\n準備済みなら直ちに取得
-  Metal --> MetalJob : 個別出力が到着\nJobの結果を保持
   MetalJob --> Host : Metal担当の個別出力
+  deactivate MetalJob
   Host -> CudaJob : 同期待ち：future[1].get()\n未完了ならここでブロック
   CUDA --> CudaJob : 個別出力が到着\nJobの結果を保持
+  deactivate CUDA
   CudaJob --> Host : CUDA担当の個別出力
+  deactivate CudaJob
   Host -> CpuJob : 同期待ち：future[2].get()\n未完了ならここでブロック
   CPU --> CpuJob : 個別出力が到着\nJobの結果を保持
+  deactivate CPU
   CpuJob --> Host : CPU担当の個別出力
+  deactivate CpuJob
 end
 
 opt verifyのみ：参照比較
   Host -> Metal : 同じ入力・IDで\n未分割バンクを計算
+  activate Metal #FFFFFF
   Metal --> Host : 参照出力\nHost側で合計・許容差検査
+  deactivate Metal
 end
 
 Host -> Metal : 合流latentを渡す\nRMS正規化・上射影\n共有経路との合成
+activate Metal #FFFFFF
 Metal --> Host : 層の出力・状態更新完了\n次層へ進める
+deactivate Metal
+deactivate Host
 @enduml

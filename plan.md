@@ -2,7 +2,7 @@
 
 更新日: 2026-12-26。提供済みNano（GGUF architecture `nemochonk`）の同一リクエストを対象とする。全体は設計案だが、**1つのMoE層を対象にした固定配置の試験実装**を追加した。[実装範囲・設定・検証手順](deployment/EXPERT-PARALLEL.md)を参照。全層への展開や常用設定への採用を意味しない。
 
-今回実装した処理の[シーケンス図と非同期・同期待ちの説明](docs/nano-plan/expert-parallel-sequence.md)。ライフラインは白の連続実線、3担当の起動は非同期、合流の`future.get()`は同期待ちとして明示する。
+今回実装した処理の[PlantUMLシーケンス図と非同期・同期待ちの説明](docs/nano-plan/expert-parallel-sequence.md)。ライフラインは白の連続実線、呼び出し区間は白い実行バーで示す。3担当の起動は非同期、合流の`future.get()`は同期待ちとして明示し、PNGをPlantUMLから直接生成する。
 
 主案を、**同じ層の独立した経路とエキスパートをMac MetalとLinux CUDA／CPUで同時に計算し、合流する方式**へ変更する。重みの配置は開始前に固定する。利用頻度による配置の検討・改善、毎回のLRU・重みの入れ替え、1時間ごとの再配置は後回しにする。
 
