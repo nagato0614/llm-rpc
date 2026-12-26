@@ -2,8 +2,16 @@
 # Run Codex in the current Mac project with inference on the Linux Nano server.
 set -euo pipefail
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
+fans=off
+if [[ ${1:-} == --fans ]]; then
+    case ${2:-} in
+        on|off) fans=$2; shift 2 ;;
+        *) echo "--fans には on または off を指定してください。" >&2; exit 2 ;;
+    esac
+fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo "Usage: $0 [--check | --list-models | Codex arguments...]"
+    echo "Usage: $0 [--fans on|off] [--check | --list-models | Codex arguments...]"
+    echo "--fans on: Linuxの制御可能なファンをセッション中100%に設定（既定off）"
     echo "Example: $0 -C ~/project/my-app"
     exit 0
 fi
@@ -11,23 +19,43 @@ host=toru@192.168.1.13
 ssh_opts=(-i "$HOME/.ssh/id_ed25519_nano_linux" -o IdentitiesOnly=yes -o BatchMode=yes
     -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ConnectTimeout=10
     -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
-ssh "${ssh_opts[@]}" "$host" 'bash ~/project/llm/start-nano-fast.sh'
 # One private forward per Codex session; parallel sessions can close independently.
 dir=$(mktemp -d /tmp/nano-codex.XXXXXXXX)
 socket="$dir/ssh"
+fan_pid=
 cleanup() {
+    if [[ -n $fan_pid ]]; then
+        exec 3>&-
+        if ! wait "$fan_pid"; then
+            echo "Linuxのファン制御がエラーで終了しました。上の診断を確認してください。" >&2
+        fi
+        rm -f "$dir/fans.in" "$dir/fans.out"
+    fi
     ssh "${ssh_opts[@]}" -S "$socket" -O exit "$host" >/dev/null 2>&1 || true
     rmdir "$dir" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 143' TERM
+if [[ $fans == on ]]; then
+    mkfifo "$dir/fans.in" "$dir/fans.out"
+    exec 3<>"$dir/fans.in"
+    ssh "${ssh_opts[@]}" -T "$host" \
+        'test -x /usr/local/sbin/nano-full-fans || { echo "Linuxのファン制御を初期設定してください（deployment/README.md）。" >&2; exit 1; }; exec sudo -n -- /usr/local/sbin/nano-full-fans' \
+        <"$dir/fans.in" >"$dir/fans.out" 3>&- &
+    fan_pid=$!
+    if ! IFS= read -r ready <"$dir/fans.out" || [[ $ready != READY ]]; then
+        echo "ファンを100%に設定できなかったため、起動を中止しました。" >&2
+        exit 1
+    fi
+fi
+ssh "${ssh_opts[@]}" "$host" 'bash ~/project/llm/start-nano-fast.sh' 3>&-
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 ssh "${ssh_opts[@]}" -M -S "$socket" -fNT -o ExitOnForwardFailure=yes \
-    -L "127.0.0.1:$port:127.0.0.1:8080" "$host"
+    -L "127.0.0.1:$port:127.0.0.1:8080" "$host" 3>&-
 args=(--base-url "http://127.0.0.1:$port/v1")
 case "${1:-}" in
     --check|--list-models) args+=("$1"); shift ;;
 esac
 unset LOCAL_LLM_API_KEY
-python3 "$here/codex-local.py" "${args[@]}" -- "$@"
+python3 "$here/codex-local.py" "${args[@]}" -- "$@" 3>&-

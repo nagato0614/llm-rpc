@@ -1,0 +1,1 @@
+toru ALL=(root) NOPASSWD: /usr/local/sbin/nano-full-fans ""

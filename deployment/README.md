@@ -17,6 +17,24 @@ For Linux-only inference, run `~/project/llm/start-nano-fast.sh` on Linux or lau
 
 ## 生成速度のモニター
 
+### Linuxのファンをセッション中だけ100%にする
+
+Macで `~/project/llm/start-codex-nano.sh --fans on` を実行する。`--fans off` または省略時はファンを操作しない。Codexの引数はその後に渡せる。ONのセッションが複数あれば、最後の終了時に開始前の自動制御または手動設定に戻す。LinuxのヘルパーはSSHの標準入力が閉じたときに復元する。強制電源断・ヘルパーの強制終了後に保存状態が残っていれば次のON起動時に復元を試みる。
+
+対象はNVMLから制御できるNVIDIAファンと、Linux hwmonに `pwmN` と `pwmN_enable` が公開されている系統。起動時にそれぞれの数を表示する。このX570 AORUS ELITEでは確認時点でGPUが1基、マザーボードのPWMが0系統だった。ケース・CPUファンまで操作するには対応する制御端子がLinuxに公開されている必要がある。現在の対象はLinuxのチェックアウトで `deployment/scripts/nano-full-fans.py --probe` を実行すると確認できる。
+
+初回のみLinuxで管理者が次を実行する。Pythonヘルパーはroot所有の場所に配置する。更新時にも同じ `install` を実行する。
+
+```bash
+cd ~/project/llm/nano-mac-rpc/src-cache
+sudo install -o root -g root -m 0755 deployment/scripts/nano-full-fans.py /usr/local/sbin/nano-full-fans
+/usr/sbin/visudo -cf deployment/configs/nano-full-fans.sudoers && sudo install -o root -g root -m 0440 deployment/configs/nano-full-fans.sudoers /etc/sudoers.d/nano-full-fans
+```
+
+このsudoers設定でSSHユーザー `toru` に許可するのは、引数なしでのヘルパー実行のみ。
+
+### グラフを表示する
+
 Mac・Linuxのどちらでも `~/project/llm` から `./nano-token-graph.sh` で連続表示、`./nano-token-graph.sh --once` で1回表示する。Macでは既存のNano用SSH鍵でLinux側の同じスクリプトを実行する。CPU・GPU・RAM・VRAMはLinuxの値。監視を終えるにはCtrl+Cを押す。
 
 高速版は `nano-fast.service` のジャーナルを読み、旧版だけが起動している場合は従来のログを読む。表示中の情報源は見出しに示される。旧ログを指定するには両機とも `./nano-token-graph.sh --log logs/nano-service.log` を使う。Macからの相対パスはLinuxの `~/project/llm` を基準に解決する。高速版の入力は、切り捨てのない通常生成のスロット解放時のトークン数から、最後の1個を除く出力数を引いて求める。再利用は入力と新規評価数の差。対応する解放行がない場合や、コンテキストの切り捨て・投機生成でこの計算が使えない場合は「—」を表示する。高速版の初トークンは、サーバーの入力処理開始から最初のトークンをサンプリングするまでの実測秒数（通信・キュー待ちを除く）。
