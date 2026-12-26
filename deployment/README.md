@@ -15,6 +15,18 @@ The consolidated experiment report is [RESULT.md](../RESULT.md) at the repositor
 
 For Linux-only inference, run `~/project/llm/start-nano-fast.sh` on Linux or launch Codex on the Mac with `~/project/llm/start-codex-nano.sh`. The Mac launcher starts the Linux service over SSH. See [Nano decode performance](DECODE-PERFORMANCE.md) for installation, measurements and usage.
 
+## 生成速度のモニター
+
+Mac・Linuxのどちらでも `~/project/llm` から `./nano-token-graph.sh` で連続表示、`./nano-token-graph.sh --once` で1回表示する。Macでは既存のNano用SSH鍵でLinux側の同じスクリプトを実行する。CPU・GPU・RAM・VRAMはLinuxの値。監視を終えるにはCtrl+Cを押す。
+
+高速版は `nano-fast.service` のジャーナルを読み、旧版だけが起動している場合は従来のログを読む。表示中の情報源は見出しに示される。旧ログを指定するには両機とも `./nano-token-graph.sh --log logs/nano-service.log` を使う。Macからの相対パスはLinuxの `~/project/llm` を基準に解決する。高速版ではHTTPアーカイブが必要な列は「—」になる。
+
+共通の原本は `deployment/nano-token-graph.sh`。フォークを更新した後、両機の `src-cache/` から次を実行して作業ディレクトリの入口を同期する。
+
+```bash
+install -m 0755 deployment/nano-token-graph.sh ~/project/llm/nano-token-graph.sh
+```
+
 ## Share source
 
 On the Mac, commit completed changes and push `main` to `origin`. On either machine, first inspect local changes and then pull:
