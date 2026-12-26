@@ -64,14 +64,20 @@ def prepare(folder, source):
                                 "source_files": used, "suffix_tokens": len(suffix)})
 
 
-def run(folder, label, n_input, n_output, reuse):
+def run(folder, label, n_input, n_output, reuse, stop_below=0, keep_suffix=False):
     raw = (folder / "prompt.u32le").read_bytes()
     fingerprint = hashlib.sha256(raw).hexdigest()
     meta = json.loads((folder / "prompt.json").read_text())
-    if len(raw) != 500000 * 4 or fingerprint != meta["sha256"]:
+    if len(raw) != 500000 * 4 or meta["tokens"] != 500000 or fingerprint != meta["sha256"]:
         raise ValueError("Prompt does not match manifest")
+    prompt = raw[:n_input * 4]
+    if keep_suffix and n_input < meta["tokens"]:
+        suffix = meta["suffix_tokens"]
+        if not 0 < suffix < n_input:
+            raise ValueError("The probe must have room for the instruction and the prefix")
+        prompt = raw[:(n_input - suffix) * 4] + raw[-suffix * 4:]
     ids = array.array("I")
-    ids.frombytes(raw[:n_input * 4])
+    ids.frombytes(prompt)
     if sys.byteorder != "little":
         ids.byteswap()
     props = fetch("/props")
@@ -81,14 +87,16 @@ def run(folder, label, n_input, n_output, reuse):
     out = folder / label
     out.mkdir()
     save(out / "settings.json", {"input": n_input, "output": n_output, "cache_prompt": reuse,
-                                 "temperature": 0, "seed": 42, "ignore_eos": True,
-                                 "prompt_sha256": fingerprint, "slot_ctx": slots[0]["n_ctx"],
+                                 "temperature": 0, "seed": 42, "ignore_eos": True, "stop_below_tps": stop_below,
+                                 "prompt_sha256": fingerprint, "input_sha256": hashlib.sha256(prompt).hexdigest(),
+                                 "keep_suffix": keep_suffix, "slot_ctx": slots[0]["n_ctx"],
                                  "model": props.get("model_path"), "start_epoch": time.time()})
     payload = {"prompt": list(ids), "model": "nano-local", "id_slot": 0, "n_predict": n_output,
                "temperature": 0, "seed": 42, "ignore_eos": True, "cache_prompt": reuse,
                "return_progress": True, "return_tokens": True, "stream": True, "timings_per_token": True}
     begin = time.monotonic()
     first = last_update = None
+    slow_windows = 0
     previous_n = 0
     previous_ms = window_ms = 0.0
     boundary = 1024
@@ -123,9 +131,16 @@ def run(folder, label, n_input, n_output, reuse):
                     if at <= window_ms:
                         raise ValueError("Non-increasing decode clock")
                     steps = boundary - max(1, boundary - 1024)
-                    win.write(json.dumps({"end_token": boundary, "tps": steps*1000/(at-window_ms),
+                    rate = steps*1000/(at-window_ms)
+                    win.write(json.dumps({"end_token": boundary, "tps": rate,
                                           "interpolated": boundary != n, "elapsed_s": now-begin}) + "\n")
                     win.flush()
+                    slow_windows = slow_windows + 1 if rate < stop_below else 0
+                    if slow_windows >= 2:
+                        save(out / "stopped.json", {"reason": "two consecutive slow windows",
+                            "threshold_tps": stop_below, "end_token": boundary, "observed_tokens": n,
+                            "elapsed_s": now-begin, "ttft_s": first-begin, "timings": timing})
+                        raise RuntimeError(f"Stopped after two 1024-token windows below {stop_below} tok/s")
                     window_ms = at
                     boundary += 1024
                 previous_n, previous_ms = n, ms
@@ -149,7 +164,7 @@ def run(folder, label, n_input, n_output, reuse):
         raise ValueError("Completion failed the benchmark counters")
 
 
-def summarize(folder, telemetry_path):
+def summarize(folder, telemetry_path, target_tps=30):
     groups = {"standard": 16384, "high": 32768}
     samples = []
     if telemetry_path:
@@ -158,24 +173,36 @@ def summarize(folder, telemetry_path):
                 if line.strip():
                     samples.append(json.loads(line))
     report = {}
+    formal_model_and_slot = None
     manifest = json.loads((folder / "prompt.json").read_text())
     if manifest["tokens"] != 500000:
         raise ValueError("Expected the 500000-token prompt manifest")
     for group, length in groups.items():
         trials = []
-        for repeat in range(1, 4):
-            label = f"{group}-cold-{repeat}"
-            path = folder / label
+        incomplete = []
+        prefix = f"{group}-cold-"
+        paths = [p for p in folder.glob(prefix + "*") if p.is_dir() and p.name[len(prefix):].isdigit()
+                 and int(p.name[len(prefix):]) > 0]
+        for path in sorted(paths, key=lambda p: int(p.name[len(prefix):])):
+            label = path.name
             if not (path / "result.json").is_file():
+                incomplete.append(label)
                 continue
             result = json.loads((path / "result.json").read_text())
             settings = json.loads((path / "settings.json").read_text())
             windows = [json.loads(line) for line in (path / "windows.jsonl").read_text().splitlines()]
             times = result["timings"]
+            model_and_slot = (settings["model"], settings["slot_ctx"])
+            if formal_model_and_slot is None:
+                formal_model_and_slot = model_and_slot
             if (not result["valid"] or result["input"] != 500000 or result["output"] != length
                     or result["truncated"] or result["stop_type"] != "limit" or times["cache_n"] != 0
                     or times["prompt_n"] != 500000 or times["predicted_n"] != length
                     or settings["cache_prompt"] or settings["prompt_sha256"] != manifest["sha256"]
+                    or settings.get("input_sha256", settings["prompt_sha256"]) != manifest["sha256"]
+                    or settings["input"] != 500000 or settings["output"] != length
+                    or settings["temperature"] != 0 or settings["seed"] != 42 or not settings["ignore_eos"]
+                    or model_and_slot != formal_model_and_slot
                     or settings["slot_ctx"] < 500000 + length
                     or [w["end_token"] for w in windows] != list(range(1024, length + 1, 1024))):
                 raise ValueError(f"Invalid formal trial: {label}")
@@ -188,10 +215,13 @@ def summarize(folder, telemetry_path):
                 if phase_samples:
                     row[phase + "_resources"] = resources(phase_samples)
             trials.append(row)
-        median = statistics.median(r["decode_tps"] for r in trials) if len(trials) == 3 else None
-        report[group] = {"measured": len(trials), "median_decode_tps": median, "runs": trials}
+        median = statistics.median(r["decode_tps"] for r in trials) if len(trials) >= 3 else None
+        report[group] = {"measured": len(trials), "median_decode_tps": median,
+                         "incomplete": incomplete, "runs": trials}
+    report["target_tps"] = target_tps
     report["speed_requirement_met"] = all(
-        report[g]["measured"] == 3 and report[g]["median_decode_tps"] >= 30 for g in groups)
+        report[g]["measured"] >= 3 and not report[g]["incomplete"]
+        and report[g]["median_decode_tps"] >= target_tps for g in groups)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
@@ -218,6 +248,7 @@ def resources(samples):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8080, help="Linux loopback server port")
     parser.add_argument("folder", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)
     prep = sub.add_parser("prepare")
@@ -227,11 +258,21 @@ if __name__ == "__main__":
     trial.add_argument("--input", type=int, default=500000)
     trial.add_argument("--output", type=int, required=True)
     trial.add_argument("--reuse", action="store_true")
+    trial.add_argument("--keep-suffix", action="store_true",
+                       help="Keep the original final instruction in shorter performance probes")
+    trial.add_argument("--stop-below", type=float, default=0,
+                       help="Stop after two consecutive 1024-token windows below this decode rate")
     summary = sub.add_parser("summarize")
     summary.add_argument("--telemetry", type=Path)
+    summary.add_argument("--target-tps", type=float, default=30)
     args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("Invalid loopback port")
+    API = f"http://127.0.0.1:{args.port}"
     if args.action == "summarize":
-        summarize(args.folder, args.telemetry)
+        if not 0 < args.target_tps < float("inf"):
+            parser.error("Expected a positive finite target rate")
+        summarize(args.folder, args.telemetry, args.target_tps)
         sys.exit(0)
     if {m["id"] for m in fetch("/v1/models")["data"]} != {"nano-local"}:
         parser.error("Expected exactly nano-local")
@@ -241,4 +282,6 @@ if __name__ == "__main__":
     else:
         if not 1 <= args.input <= 500000 or args.output < 1:
             parser.error("Invalid token count")
-        run(args.folder, args.label, args.input, args.output, args.reuse)
+        if not 0 <= args.stop_below < float("inf"):
+            parser.error("Expected a non-negative finite stopping rate")
+        run(args.folder, args.label, args.input, args.output, args.reuse, args.stop_below, args.keep_suffix)

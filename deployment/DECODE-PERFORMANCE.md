@@ -1,5 +1,7 @@
 # Linux 単体と Mac 分散の Nano 生成速度
 
+500,000入力で40 tok/sを目指した追加検証と実行条件は [40 tok/s の検証記録](DECODE-40.md) にまとめた。
+
 ## 高速サーバーとMac側のCodexを使う
 
 Linuxで `~/project/llm/start-nano-fast.sh` を実行すると、systemdユーザーサービス `nano-fast.service` が起動する。初回はモデルのロードを待つ。準備完了後に端末を閉じてもサービスは稼働する。再実行すると起動済みのサービスの準備状態を確認する。
