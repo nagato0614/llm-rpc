@@ -1,17 +1,18 @@
 @startuml
 title 提案：Linux後半ブロック・MoEキャッシュ（同じ1 ubatch、未実装）
 hide footbox
+autonumber
 skinparam shadowing false
 skinparam defaultFontName Hiragino Sans
 skinparam defaultFontSize 13
 skinparam sequenceMessageAlign center
 skinparam sequenceLifeLineBorderColor #6B7280
+skinparam lifelineStrategy solid
 
 legend top left
-|<#B7E4C7> 緑 | CPU制御・CPU計算／GPU演算 |
-|<#FFE3A3> 黄 | LAN転送／GPUへのデータ配置 |
-縦の破線は主体の位置。棒は実行・転送区間のみ。
-待機棒は表示しない。
+縦の実線は各主体のライフライン。図の上下を通して表示する。
+矢印は主体間の依頼・データ・完了だけ。内部処理・実行棒は省略。
+自動番号は各図のメッセージ順。工程IDは両図の対応を表す。
 破線矢印は結果・完了。高さは実測時間ではない。
 endlegend
 
@@ -28,139 +29,62 @@ participant "CUDA\nA4000 GPUキュー" as CUDA
 end box
 
 group 01 埋め込み取得［共通・後半ブロックとは別の往復］
-  Codex -> Codex : 生成依頼を準備
-  activate Codex #B7E4C7
   Codex -> Host : Nanoへの生成依頼
-  deactivate Codex
-  activate Host #B7E4C7
-  Host -> Host : テキスト入力を処理・ubatchを用意
   Host -> Tunnel : Linux CPU上の埋め込み取得
-  deactivate Host
-  activate Tunnel #FFE3A3
   Tunnel -> Worker : 埋め込み取得依頼
-  deactivate Tunnel
-  activate Worker #B7E4C7
-  Worker -> Worker : Linux RAMの埋め込みを参照
   Worker --> Tunnel : 埋め込み
-  deactivate Worker
-  activate Tunnel #FFE3A3
   Tunnel --> Host : 埋め込み取得完了
-  deactivate Tunnel
 end
 
 group 02 前半層（0～15）［共通］
-  Host -> Host : Metal実行を準備
-  activate Host #B7E4C7
   Host -> Metal : 前半層を計算
-  deactivate Host
-  activate Metal #B7E4C7
   Metal --> Host : 境界の隠れ状態・GPU完了
-  deactivate Metal
 end
 
 group 03 後半層への入力
-  Host -> Host : 境界の隠れ状態と位置等を準備
-  activate Host #B7E4C7
   Host -> Tunnel : RUN_BLOCK（提案操作）
-  deactivate Host
-  activate Tunnel #FFE3A3
   Tunnel -> Worker : 隠れ状態・位置・sequence等
-  deactivate Tunnel
-  activate Worker #B7E4C7
-  Worker -> Worker : ブロック入力を受け付け
-  deactivate Worker
-  ||12||
 end
 note over Host, Metal
-  04～06：Hostは07の結果待ち。
-  05.2のキャッシュ判断はLinux。
+  04～06：Hostは07の結果を待つ。
+  Linux内で処理し、層ごとのMacとの通信はない。
 end note
 
 loop Linux後半の各層（16～39）
   group 04 層の前段
-    Worker -> Worker : 層の前段を手配
-    activate Worker #B7E4C7
     Worker -> CUDA : Attention、MoE層ではルーター・共有FFN等
-    deactivate Worker
-    activate CUDA #B7E4C7
     CUDA --> Worker : 前段のGPU完了・MoE層の選択情報
-    deactivate CUDA
   end
   opt 05 MoE：キャッシュ判断・エキスパート計算
-    Worker -> Worker : 05.1 選択IDを取得［Linux内］
-    activate Worker #B7E4C7
-    Worker -> Worker : **05.2 キャッシュ判断・LRU更新［Linux］**\nGPU担当とCPU担当を割り当て
-    deactivate Worker
     opt 05.3 重みコピー［共通：GPU担当のmiss時］
-      Worker -> Worker : 重みコピーを手配
-      activate Worker #B7E4C7
       Worker -> CUDA : Linux RAM原本からCUDAキャッシュへ
-      deactivate Worker
-      activate CUDA #FFE3A3
       CUDA --> Worker : 重みコピー完了
-      deactivate CUDA
     end
     opt 05.4 GPU担当の計算［共通：担当あり］
-      Worker -> Worker : GPU担当の実行を手配
-      activate Worker #B7E4C7
       Worker -> CUDA : キャッシュ上のGPU担当を計算
-      deactivate Worker
-      activate CUDA #B7E4C7
       CUDA --> Worker : GPU担当の計算完了
-      deactivate CUDA
     end
     opt 05.5 CPU担当の計算［共通：担当あり・GPU担当と重複なし］
-      Worker -> Worker : CPU担当の実行を手配
-      activate Worker #B7E4C7
       Worker -> ExpertCPU : Linux RAM原本でCPU担当を計算
-      deactivate Worker
-      activate ExpertCPU #B7E4C7
       ExpertCPU --> Worker : CPU結果・計算完了
-      deactivate ExpertCPU
-      activate Worker #B7E4C7
       Worker -> CUDA : CPU結果をLinux内で転送
-      deactivate Worker
-      activate CUDA #FFE3A3
       CUDA --> Worker : CPU結果の転送完了
-      deactivate CUDA
     end
   end
   group 06 層の完了
-    Worker -> Worker : 層を完了するグラフを手配
-    activate Worker #B7E4C7
     Worker -> CUDA : 層の残りを計算（MoE層は結果を合成）
-    deactivate Worker
-    activate CUDA #B7E4C7
     CUDA --> Worker : 層の完了・次層の入力
-    deactivate CUDA
   end
 end
 
 group 07 後半層からの出力
-  Worker -> Worker : 最後の隠れ状態と完了情報を準備
-  activate Worker #B7E4C7
   Worker --> Tunnel : 最後の隠れ状態・処理位置等
-  deactivate Worker
-  activate Tunnel #FFE3A3
   Tunnel --> Host : 出力の受領・後半層の完了
-  deactivate Tunnel
 end
 
 opt 08 出力ヘッド・応答［共通：logits・生成出力が必要な位置］
-  Host -> Host : 出力ヘッドの実行を準備
-  activate Host #B7E4C7
   Host -> Metal : 最終正規化・出力ヘッド
-  deactivate Host
-  activate Metal #B7E4C7
   Metal --> Host : logits・GPU完了
-  deactivate Metal
-  activate Host #B7E4C7
-  Host -> Host : サンプリング
   Host --> Codex : 生成トークン
-  deactivate Host
-  activate Codex #B7E4C7
-  Codex -> Codex : 受信・表示
-  deactivate Codex
-  ||12||
 end
 @enduml
