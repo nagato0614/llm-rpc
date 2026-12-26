@@ -407,9 +407,22 @@ static bool llama_moe_cache_is_cpu_weight(const ggml_tensor * t) {
     return (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) && !llama_moe_cache_is_cpu_extra_buft(buft);
 }
 
-// the scheduler only reads host weights, so the experts of other CPU buffers can only be read from the cache
+static bool llama_moe_cache_is_rpc_cpu_weight(const ggml_tensor * t) {
+    if (t == nullptr || t->buffer == nullptr) {
+        return false;
+    }
+    auto * dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
+    if (dev == nullptr || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+        return false;
+    }
+    auto * reg = ggml_backend_dev_backend_reg(dev);
+    auto is_rpc = (bool (*)(ggml_backend_buffer_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_buffer_is_rpc");
+    return is_rpc != nullptr && is_rpc(t->buffer);
+}
+
+// RPC CPU weights can also be computed on their remote backend without the cache.
 static bool llama_moe_cache_needs_cache(const ggml_tensor * t) {
-    return t != nullptr && llama_moe_cache_is_cpu_weight(t) && !ggml_backend_buffer_is_host(t->buffer);
+    return t != nullptr && llama_moe_cache_is_cpu_weight(t) && !ggml_backend_buffer_is_host(t->buffer) && !llama_moe_cache_is_rpc_cpu_weight(t);
 }
 
 // copy of the graph of t in ctx: the tensors in map are replaced, the host weights are kept, nullptr if the graph has any other leaf
@@ -1322,7 +1335,9 @@ struct llama_moe_cache::impl {
         }
 
         // the CPU share reads the data of the host experts, n_zero is the same for all groups
-        if (!std::all_of(groups.begin(), groups.end(), [](const group & g) { return g.host; })) {
+        if (!std::all_of(groups.begin(), groups.end(), [](const group & g) {
+                return g.host || std::all_of(g.ref.begin(), g.ref.end(), llama_moe_cache_is_rpc_cpu_weight);
+            })) {
             if (this->cpu_share > 0.0f) {
                 LLAMA_LOG_WARN("%s: some experts are not in host memory, the CPU share of the misses is disabled\n", __func__);
             }
@@ -1390,7 +1405,8 @@ struct llama_moe_cache::impl {
         // and the trace needs the selected experts on the host
         // LLAMA_MOE_CACHE_IN_GRAPH=0 keeps the lookup of the host for all ubatches
         const char * env_in_graph = getenv("LLAMA_MOE_CACHE_IN_GRAPH");
-        bool in_graph = trace == nullptr && model.hdmd.rot.empty() && (env_in_graph == nullptr || atoi(env_in_graph) != 0);
+        bool in_graph = trace == nullptr && model.hdmd.rot.empty() && (env_in_graph == nullptr || atoi(env_in_graph) != 0) &&
+            std::all_of(groups.begin(), groups.end(), [](const group & g) { return g.host; });
 
         std::vector<size_t> n_tensors(devices.size(), 0);
         size_t n_tensors_host = 0;
@@ -2576,6 +2592,20 @@ struct llama_moe_cache::impl {
     // experts not in host memory are read into a staging buffer, the upload is synchronous so that the buffer can be reused
     // in chunks, so that the buffer stays small (on wasm32 the heap does not shrink)
     void read_upload(const ggml_tensor * w, size_t w_offs, ggml_tensor * dst, size_t offs, size_t size) {
+        auto * dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(w->buffer));
+        auto copy_remote = dev == nullptr ? nullptr : (bool (*)(const ggml_tensor *, ggml_tensor *))
+            ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_rpc_copy_tensor");
+        if (copy_remote != nullptr && size > 0 && w->nb[2] > 0 && w->nb[2] == dst->nb[2] && w_offs % w->nb[2] == 0 && offs % dst->nb[2] == 0 && size % w->nb[2] == 0) {
+            ggml_reset(ctx_views.get());
+            const int64_t n = (int64_t) (size / w->nb[2]);
+            ggml_tensor * src_view = ggml_view_3d(ctx_views.get(), const_cast<ggml_tensor *>(w), w->ne[0], w->ne[1], n, w->nb[1], w->nb[2], w_offs);
+            ggml_tensor * dst_view = ggml_view_3d(ctx_views.get(), dst, dst->ne[0], dst->ne[1], n, dst->nb[1], dst->nb[2], offs);
+            ggml_backend_view_init(src_view);
+            ggml_backend_view_init(dst_view);
+            if (copy_remote(src_view, dst_view)) {
+                return;
+            }
+        }
         static constexpr size_t chunk = 4ull*1024*1024;
         staging.resize(std::min(size, chunk));
         for (size_t done = 0; done < size; done += chunk) {

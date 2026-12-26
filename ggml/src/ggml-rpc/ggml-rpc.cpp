@@ -81,6 +81,7 @@ enum rpc_cmd {
     RPC_CMD_COMM_FREE,
     RPC_CMD_SUPPORTS_OP_BATCH,
     RPC_CMD_SUPPORTS_OP,
+    RPC_CMD_COPY_TENSOR_ASYNC,
     RPC_CMD_NONE,
     RPC_CMD_COUNT,
 };
@@ -99,6 +100,7 @@ static const char * rpc_cmd_name(enum rpc_cmd cmd) {
         case RPC_CMD_SET_TENSOR_HASH:   return "SET_TENSOR_HASH";
         case RPC_CMD_GET_TENSOR:        return "GET_TENSOR";
         case RPC_CMD_COPY_TENSOR:       return "COPY_TENSOR";
+        case RPC_CMD_COPY_TENSOR_ASYNC: return "COPY_TENSOR_ASYNC";
         case RPC_CMD_GRAPH_COMPUTE:     return "GRAPH_COMPUTE";
         case RPC_CMD_GET_DEVICE_MEMORY: return "GET_DEVICE_MEMORY";
         case RPC_CMD_INIT_TENSOR:       return "INIT_TENSOR";
@@ -255,6 +257,7 @@ struct rpc_msg_get_device_memory_req {
 struct rpc_msg_get_device_memory_rsp {
     uint64_t free_mem;
     uint64_t total_mem;
+    uint32_t type;
 };
 
 struct rpc_msg_graph_recompute_req {
@@ -328,6 +331,7 @@ RPC_MSG_TYPES(RPC_CMD_SET_TENSOR_HASH,   rpc_msg_set_tensor_hash_req,   rpc_msg_
 RPC_MSG_TYPES(RPC_CMD_GET_TENSOR,        rpc_msg_get_tensor_req,        std::vector<uint8_t>);
 RPC_MSG_TYPES(RPC_CMD_GET_TENSOR_2D,     rpc_msg_tensor_2d_req,         std::vector<uint8_t>);
 RPC_MSG_TYPES(RPC_CMD_COPY_TENSOR,       rpc_msg_copy_tensor_req,       rpc_msg_copy_tensor_rsp);
+RPC_MSG_TYPES(RPC_CMD_COPY_TENSOR_ASYNC, rpc_msg_copy_tensor_req,       void);
 RPC_MSG_TYPES(RPC_CMD_GRAPH_RECOMPUTE,   rpc_msg_graph_recompute_req,   void);
 RPC_MSG_TYPES(RPC_CMD_COMM_INIT,         rpc_msg_comm_init_req,         rpc_msg_comm_init_rsp);
 RPC_MSG_TYPES(RPC_CMD_COMM_ALLREDUCE,    rpc_msg_comm_allreduce_req,    void);
@@ -348,6 +352,7 @@ struct ggml_backend_rpc_device_context {
     uint32_t                           device;
     std::string                        name;
     std::string                        description;
+    enum ggml_backend_dev_type         type;
     std::mutex                         supports_op_mutex;
     std::unordered_map<uint64_t, bool> supports_op_cache;
 };
@@ -1133,6 +1138,20 @@ static void ggml_backend_rpc_buffer_clear(ggml_backend_buffer_t buffer, uint8_t 
     ctx->dispatcher->call<RPC_CMD_BUFFER_CLEAR>({ ctx->remote_ptr, value });
 }
 
+static bool ggml_backend_rpc_copy_tensor(const ggml_tensor * src, ggml_tensor * dst) {
+    if (src->buffer == nullptr || dst->buffer == nullptr ||
+        !ggml_backend_buffer_is_rpc(src->buffer) || !ggml_backend_buffer_is_rpc(dst->buffer)) {
+        return false;
+    }
+    auto * src_ctx = (ggml_backend_rpc_buffer_context *) src->buffer->context;
+    auto * dst_ctx = (ggml_backend_rpc_buffer_context *) dst->buffer->context;
+    if (src_ctx->dispatcher != dst_ctx->dispatcher) {
+        return false;
+    }
+    src_ctx->dispatcher->call_async<RPC_CMD_COPY_TENSOR_ASYNC>({ serialize_tensor(src), serialize_tensor(dst) });
+    return true;
+}
+
 static ggml_backend_buffer_i ggml_backend_rpc_buffer_interface = {
     /* .free_buffer     = */ ggml_backend_rpc_buffer_free_buffer,
     /* .get_base        = */ ggml_backend_rpc_buffer_get_base,
@@ -1315,6 +1334,20 @@ static void ggml_backend_rpc_synchronize(ggml_backend_t backend) {
     rpc_ctx->dispatcher->synchronize();
 }
 
+static bool ggml_backend_rpc_copy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst,
+        const ggml_tensor * src, ggml_tensor * dst) {
+    if (!ggml_backend_is_rpc(backend_src) || !ggml_backend_is_rpc(backend_dst)) {
+        return false;
+    }
+    auto * src_ctx = (ggml_backend_rpc_context *) backend_src->context;
+    auto * dst_ctx = (ggml_backend_rpc_context *) backend_dst->context;
+    if (src_ctx->dispatcher != dst_ctx->dispatcher) {
+        return false;
+    }
+    // The ordered server queue waits for both devices before it copies.
+    return ggml_backend_rpc_copy_tensor(src, dst);
+}
+
 // adds the tensor after its sources and view_src, so that the server can build the graph in one pass
 static void add_tensor(ggml_tensor * tensor, const ggml_cgraph * cgraph, const rpc_dispatcher * dispatcher, std::vector<rpc_tensor> & tensors, std::unordered_set<ggml_tensor*> & visited) {
     if (tensor == nullptr) {
@@ -1421,7 +1454,7 @@ static ggml_backend_i ggml_backend_rpc_interface = {
     /* .get_tensor_async        = */ ggml_backend_rpc_get_tensor_async,
     /* .set_tensor_2d_async     = */ ggml_backend_rpc_set_tensor_2d_async,
     /* .get_tensor_2d_async     = */ ggml_backend_rpc_get_tensor_2d_async,
-    /* .cpy_tensor_async        = */ NULL,
+    /* .cpy_tensor_async        = */ ggml_backend_rpc_copy_tensor_async,
     /* .synchronize             = */ ggml_backend_rpc_synchronize,
     /* .graph_plan_create       = */ NULL,
     /* .graph_plan_free         = */ NULL,
@@ -1645,6 +1678,7 @@ public:
     bool get_tensor(const rpc_msg_get_tensor_req & request, std::vector<uint8_t> & response);
     bool get_tensor_2d(const rpc_msg_tensor_2d_req & request, std::vector<uint8_t> & response);
     bool copy_tensor(const rpc_msg_copy_tensor_req & request, rpc_msg_copy_tensor_rsp & response);
+    bool copy_tensor_async(const rpc_msg_copy_tensor_req & request);
     bool graph_compute(const std::vector<uint8_t> & input);
     bool graph_recompute(const rpc_msg_graph_recompute_req & request);
     bool comm_init(const rpc_msg_comm_init_req & request, rpc_msg_comm_init_rsp & response);
@@ -2280,15 +2314,23 @@ bool rpc_server::copy_tensor(const rpc_msg_copy_tensor_req & request, rpc_msg_co
 
     ggml_tensor * src = deserialize_tensor(ctx, &request.src);
     ggml_tensor * dst = deserialize_tensor(ctx, &request.dst);
-    if (src == nullptr || src->buffer == nullptr || !rpc_check_region(__func__, dst, 0, ggml_nbytes(src))) {
+    if (src == nullptr || dst == nullptr || src->buffer == nullptr || dst->buffer == nullptr ||
+        !ggml_are_same_layout(src, dst) || !rpc_check_region(__func__, src, 0, ggml_nbytes(src)) ||
+        !rpc_check_region(__func__, dst, 0, ggml_nbytes(dst))) {
         LOG_ERROR("[%s] invalid tensors\n", __func__);
         return false;
     }
 
     LOG_DBG2("[%s] src: %s -> dst: %s\n", __func__, rpc_log_format_tensor(src).c_str(), rpc_log_format_tensor(dst).c_str());
 
-    response.result = ggml_backend_buffer_copy_tensor(src, dst);
+    ggml_backend_tensor_copy(src, dst);
+    response.result = true;
     return true;
+}
+
+bool rpc_server::copy_tensor_async(const rpc_msg_copy_tensor_req & request) {
+    rpc_msg_copy_tensor_rsp response = {};
+    return copy_tensor(request, response) && response.result;
 }
 
 bool rpc_server::graph_compute(const std::vector<uint8_t> & input) {
@@ -2734,6 +2776,7 @@ bool rpc_server::get_device_memory(const rpc_msg_get_device_memory_req & request
     ggml_backend_dev_memory(dev, &free, &total);
     response.free_mem = free;
     response.total_mem = total;
+    response.type = ggml_backend_dev_type(dev);
     LOG_DBG2("[%s] device: %u, free: %s, total: %s\n", __func__, dev_id,
              rpc_log_format_size(response.free_mem).c_str(), rpc_log_format_size(response.total_mem).c_str());
     return true;
@@ -2866,6 +2909,7 @@ static void rpc_serve_client(const std::vector<ggml_backend_t> & backends, const
                 case RPC_CMD_GET_TENSOR:        ok = rpc_serve<RPC_CMD_GET_TENSOR>       (sock, server, &rpc_server::get_tensor);        break;
                 case RPC_CMD_GET_TENSOR_2D:     ok = rpc_serve<RPC_CMD_GET_TENSOR_2D>    (sock, server, &rpc_server::get_tensor_2d);     break;
                 case RPC_CMD_COPY_TENSOR:       ok = rpc_serve<RPC_CMD_COPY_TENSOR>      (sock, server, &rpc_server::copy_tensor);       break;
+                case RPC_CMD_COPY_TENSOR_ASYNC: ok = rpc_serve<RPC_CMD_COPY_TENSOR_ASYNC>(sock, server, &rpc_server::copy_tensor_async); break;
                 case RPC_CMD_GRAPH_RECOMPUTE:   ok = rpc_serve<RPC_CMD_GRAPH_RECOMPUTE>  (sock, server, &rpc_server::graph_recompute);   break;
                 case RPC_CMD_COMM_INIT:         ok = rpc_serve<RPC_CMD_COMM_INIT>        (sock, server, &rpc_server::comm_init);         break;
                 case RPC_CMD_COMM_ALLREDUCE:    ok = rpc_serve<RPC_CMD_COMM_ALLREDUCE>   (sock, server, &rpc_server::comm_allreduce);    break;
@@ -2976,10 +3020,8 @@ static void ggml_backend_rpc_device_get_memory(ggml_backend_dev_t dev, size_t * 
 }
 
 static enum ggml_backend_dev_type ggml_backend_rpc_device_get_type(ggml_backend_dev_t dev) {
-    // TODO: obtain value from the server
-    return GGML_BACKEND_DEVICE_TYPE_GPU;
-
-    GGML_UNUSED(dev);
+    auto * ctx = (ggml_backend_rpc_device_context *) dev->context;
+    return ctx->type;
 }
 
 static void ggml_backend_rpc_device_get_props(ggml_backend_dev_t dev, struct ggml_backend_dev_props * props) {
@@ -3286,6 +3328,12 @@ static bool ggml_backend_rpc_comm_allreduce_tensor(void * comm_ctx_v, ggml_tenso
 }
 
 static void * ggml_backend_rpc_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+    if (std::strcmp(name, "ggml_backend_buffer_is_rpc") == 0) {
+        return (void *)ggml_backend_buffer_is_rpc;
+    }
+    if (std::strcmp(name, "ggml_backend_rpc_copy_tensor") == 0) {
+        return (void *)ggml_backend_rpc_copy_tensor;
+    }
     if (std::strcmp(name, "ggml_backend_rpc_add_server") == 0) {
         return (void *)ggml_backend_rpc_add_server;
     }
@@ -3357,6 +3405,19 @@ ggml_backend_reg_t ggml_backend_rpc_add_server(const char * endpoint) {
     if (dev_count == 0) {
         return nullptr;
     }
+    auto dispatcher = get_dispatcher(endpoint);
+    if (dispatcher == nullptr) {
+        return nullptr;
+    }
+    std::vector<enum ggml_backend_dev_type> types;
+    for (uint32_t ind = 0; ind < dev_count; ind++) {
+        const auto info = dispatcher->call<RPC_CMD_GET_DEVICE_MEMORY>({ ind });
+        if (info.type > GGML_BACKEND_DEVICE_TYPE_META) {
+            LOG_ERROR("[%s] invalid remote device type: %u\n", __func__, info.type);
+            return nullptr;
+        }
+        types.push_back((enum ggml_backend_dev_type) info.type);
+    }
     ggml_backend_rpc_reg_context * ctx = new ggml_backend_rpc_reg_context;
     ctx->name = "RPC[" + std::string(endpoint) + "]";
     for (uint32_t ind = 0; ind < dev_count; ind++) {
@@ -3367,6 +3428,7 @@ ggml_backend_reg_t ggml_backend_rpc_add_server(const char * endpoint) {
             /* .device            = */ ind,
             /* .name              = */ dev_name,
             /* .description       = */ dev_desc,
+            /* .type              = */ types[ind],
             /* .supports_op_mutex = */ {},
             /* .supports_op_cache = */ {},
         };
