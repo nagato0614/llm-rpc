@@ -1,12 +1,20 @@
 @startuml
-title 提案：後半ブロック内でルーティング・キャッシュ・合成を完結（未実装）
+title 提案：Linuxブロック内の実行区間と完了待ち（未実装）
 hide footbox
 autonumber
 skinparam shadowing false
 skinparam defaultFontName Hiragino Sans
 skinparam defaultFontSize 13
 skinparam sequenceMessageAlign center
-skinparam maxMessageSize 43
+skinparam maxMessageSize 70
+
+legend top left
+|<#B7E4C7> 緑 | CPU制御・CPU計算／GPUカーネルの処理区間 |
+|<#E5E7EB> 灰 | 呼出しを保持して完了待ち（CPU占有を意味しない） |
+|<#FFE3A3> 黄 | LAN転送／GPUへのデータ配置・メモリ操作 |
+細い破線のみ：この依頼の実行区間外。プロセスの終了ではない。
+縦の長さは所要時間・負荷の実測値ではない。
+endlegend
 
 box "Mac" #E8F1FF
 participant "Codex\n専用プロセス" as Codex
@@ -21,83 +29,233 @@ participant "CUDA\nA4000 GPUキュー" as CUDA
 end box
 
 group 初期化：モデル・ブロックの寿命で1回
+  activate Host #E5E7EB
+  activate Host #B7E4C7
+  Host -> Host : ブロック登録情報を準備
   Host -> Tunnel : REGISTER_BLOCK（提案操作）\nモデルhash・層範囲・KV・配置
+  activate Tunnel #FFE3A3
+  deactivate Host
   Tunnel -> Worker : 登録
-  Worker -> Worker : モデル一致確認・状態作成
-  Worker -> CUDA : 常駐重み・キャッシュ等を確保\nKV用の容量も見積もる
+  deactivate Tunnel
+  activate Worker #E5E7EB
+  activate Worker #B7E4C7
+  Worker -> Worker : モデル一致確認・状態作成\nKV用の容量も見積もる
+  Worker -> CUDA : 常駐重み・キャッシュ等の確保・初期配置
+  activate CUDA #FFE3A3
+  deactivate Worker
   CUDA --> Worker : 準備完了
+  deactivate CUDA
+  activate Worker #B7E4C7
   Worker --> Tunnel : block_id / capability
+  activate Tunnel #FFE3A3
+  deactivate Worker
+  deactivate Worker
   Tunnel --> Host : 使用可能なブロック
+  deactivate Tunnel
+  deactivate Host
 end
 
+Codex -> Codex : 生成依頼を準備
+activate Codex #E5E7EB
+activate Codex #B7E4C7
 Codex -> Host : Nanoへの生成依頼
-group 新規sessionの場合（再利用時は位置・epochを照合）
+activate Host #E5E7EB
+deactivate Codex
+opt 新規sessionの場合（再利用時は位置・epochを照合）
+  Host -> Host : 新規sessionの作成を準備
+  activate Host #B7E4C7
   Host -> Tunnel : OPEN_SESSION（提案操作）
-  Tunnel -> Worker : KV・位置・session状態を作成
+  activate Tunnel #FFE3A3
+  deactivate Host
+  Tunnel -> Worker : sessionを作成
+  deactivate Tunnel
+  activate Worker #E5E7EB
+  activate Worker #B7E4C7
+  Worker -> Worker : 位置・session状態を作成
   Worker -> CUDA : Linux層のKVを準備
+  activate CUDA #FFE3A3
+  deactivate Worker
   CUDA --> Worker : 準備完了
+  deactivate CUDA
+  activate Worker #B7E4C7
   Worker --> Tunnel : session_id / epoch
+  activate Tunnel #FFE3A3
+  deactivate Worker
+  deactivate Worker
   Tunnel --> Host : 実行可能
+  deactivate Tunnel
 end
 loop 1 decode token または prefill ubatch
   group 初期の配置では埋め込み取得の追加往復が残る
+    Host -> Host : 埋め込みの取得を準備
+    activate Host #B7E4C7
     Host -> Tunnel : テキストのトークン埋め込み取得
+    activate Tunnel #FFE3A3
+    deactivate Host
     Tunnel -> Worker : Linux CPUの埋め込み参照
+    deactivate Tunnel
+    activate Worker #B7E4C7
+    Worker -> Worker : 埋め込みを読み出す
     Worker --> Tunnel : 埋め込み
+    activate Tunnel #FFE3A3
+    deactivate Worker
     Tunnel --> Host : 前半層の入力
+    deactivate Tunnel
   end
+  Host -> Host : 前半層の実行を準備
+  activate Host #B7E4C7
   Host -> Metal : 層0～15の計算
-  Metal --> Host : 境界の隠れ状態
+  activate Metal #B7E4C7
+  deactivate Host
+  Metal --> Host : 境界の隠れ状態・GPU完了
+  deactivate Metal
+  activate Host #B7E4C7
+  Host -> Host : ブロック入力・メタデータを準備
   Host -> Tunnel : RUN_BLOCK（提案操作）\n隠れ状態・位置・sequence・request ID
+  activate Tunnel #FFE3A3
+  deactivate Host
   Tunnel -> Worker : 後半ブロックを1回依頼
-  activate Worker
+  deactivate Tunnel
+  activate Worker #E5E7EB
+  activate Worker #B7E4C7
+  Worker -> Worker : request・session・位置を照合
+  deactivate Worker
+  note over Host, Worker : 以下の層ループではHostは結果待ち（灰）、Tunnelは転送区間外。
   loop 後半の連続層16～39
+    Worker -> Worker : 次の層の実行を準備
+    activate Worker #B7E4C7
     Worker -> CUDA : Attention・必要なKV更新等を実行
+    activate CUDA #B7E4C7
+    deactivate Worker
+    CUDA --> Worker : Attention等の完了
+    deactivate CUDA
     opt MoE層
+      Worker -> Worker : 次の制御処理を準備
+      activate Worker #B7E4C7
       Worker -> CUDA : ルーター・共有FFNを実行
-      CUDA --> Worker : 選択ID・係数（Linux内で参照）
+      activate CUDA #B7E4C7
+      deactivate Worker
+      CUDA --> Worker : 選択ID・係数をLinux内で利用可能
+      deactivate CUDA
+      activate Worker #B7E4C7
       Worker -> Worker : キャッシュ判断・LRU更新\nGPU担当とCPU担当を分ける
+      deactivate Worker
       opt GPU担当にキャッシュミスあり
+        Worker -> Worker : ミス分の転送を準備
+        activate Worker #B7E4C7
         Worker -> CUDA : RAM原本→VRAMへ格納\n使用中スロットを保護
+        activate CUDA #FFE3A3
+        deactivate Worker
         CUDA --> Worker : 必要な転送の完了
+        deactivate CUDA
       end
+      Worker -> Worker : GPU担当の演算を準備
+      activate Worker #B7E4C7
       Worker -> CUDA : hit + 格納済みGPU担当を計算
+      activate CUDA #B7E4C7
+      deactivate Worker
+      CUDA --> Worker : GPU担当の計算完了
+      deactivate CUDA
       opt CPU担当あり（GPU担当との重複なし）
+        Worker -> Worker : CPU担当の計算を準備
+        activate Worker #B7E4C7
         Worker -> ExpertCPU : Linux RAM原本で計算
-        ExpertCPU --> Worker : CPU結果
-        Worker -> CUDA : CPU結果をLinux内で渡す
+        activate ExpertCPU #B7E4C7
+        deactivate Worker
+        ExpertCPU --> Worker : CPU結果・計算完了
+        deactivate ExpertCPU
+        activate Worker #B7E4C7
+        Worker -> CUDA : CPU結果をLinux内で転送
+        activate CUDA #FFE3A3
+        deactivate Worker
+        CUDA --> Worker : 結果の転送完了
+        deactivate CUDA
       end
+      Worker -> Worker : 合成の依存関係を確認・実行準備
+      activate Worker #B7E4C7
       Worker -> CUDA : 係数・モデルの演算順に従い合成
+      activate CUDA #B7E4C7
+      deactivate Worker
+      CUDA --> Worker : 合成完了
+      deactivate CUDA
     end
+    Worker -> Worker : 層の残りの実行を準備
+    activate Worker #B7E4C7
     Worker -> CUDA : 層の残りを完了・次層へ
+    activate CUDA #B7E4C7
+    deactivate Worker
+    CUDA --> Worker : 層の完了
+    deactivate CUDA
   end
-  CUDA --> Worker : 後半最後の隠れ状態・完了
+  Worker -> Worker : 次の制御処理を準備
+  activate Worker #B7E4C7
+  Worker -> Worker : 後半最後の隠れ状態・完了情報を準備
   Worker --> Tunnel : 隠れ状態・処理位置・集計計測
+  activate Tunnel #FFE3A3
+  deactivate Worker
   deactivate Worker
   Tunnel --> Host : ブロック出口
+  deactivate Tunnel
   opt logitsが必要な位置（通常はprefill最終位置／decode）
+    Host -> Host : 出力ヘッドの実行を準備
+    activate Host #B7E4C7
     Host -> Metal : 最終正規化・出力ヘッド
-    Metal --> Host : logits
+    activate Metal #B7E4C7
+    deactivate Host
+    Metal --> Host : logits・GPU完了
+    deactivate Metal
+    activate Host #B7E4C7
     Host -> Host : サンプリング・終了判定
     Host --> Codex : 生成トークン
+    activate Codex #B7E4C7
+    deactivate Host
+    Codex -> Codex : トークンを受信・表示
+    deactivate Codex
   end
 end
 
 opt sessionを保持せず終了する場合
+  Host -> Host : sessionの解放を準備
+  activate Host #B7E4C7
   Host -> Tunnel : RELEASE_SESSION（提案操作）
-  Tunnel -> Worker : 完了・取消を同期してから解放
+  activate Tunnel #FFE3A3
+  deactivate Host
+  Tunnel -> Worker : sessionを解放
+  deactivate Tunnel
+  activate Worker #E5E7EB
+  activate Worker #B7E4C7
+  Worker -> CUDA : 未完了イベントの同期を依頼
+  deactivate Worker
+  note right of Worker : 同期待ちは灰色。\nGPU処理の完了を確認する。
+  CUDA --> Worker : 未完了処理なし・同期完了
+  activate Worker #B7E4C7
   Worker -> CUDA : このsessionのKV等を解放
+  activate CUDA #FFE3A3
+  deactivate Worker
   CUDA --> Worker : 解放完了
+  deactivate CUDA
+  activate Worker #B7E4C7
+  Worker -> Worker : session状態を破棄
   Worker --> Tunnel : 完了
+  activate Tunnel #FFE3A3
+  deactivate Worker
+  deactivate Worker
   Tunnel --> Host : session終了
+  deactivate Tunnel
 end
+Host -> Host : 応答終了処理を準備
+activate Host #B7E4C7
+Host --> Codex : 生成終了
+activate Codex #B7E4C7
+deactivate Host
+deactivate Host
+Codex -> Codex : 応答の受信処理を完了
+deactivate Codex
+deactivate Codex
 
 note over Worker, CUDA
 後半の層間状態・ID・LRU・CPU/CUDA合成はLinux内。
-CPU/GPUの重ね合わせは別の最適化。図は常時並列を意味しない。
-end note
-note over Host, Worker
-session解放時は完了・取消を同期してKV等を解放。
-通信断では推論を失敗させ、再接続だけで旧KVを再利用しない。
+図は完了境界を示す直列の基準。CPU/GPUの重ね合わせは別の最適化。
+activateの長さは実測時間ではなく、GPUキュー待ちの長さも表していない。
 end note
 @enduml
