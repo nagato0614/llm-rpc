@@ -5,12 +5,13 @@ skinparam shadowing false
 skinparam defaultFontName Hiragino Sans
 skinparam defaultFontSize 13
 skinparam sequenceMessageAlign center
-skinparam sequenceLifeLineBorderColor transparent
+skinparam sequenceLifeLineBorderColor #6B7280
 
 legend top left
 |<#B7E4C7> 緑 | CPU制御・CPU計算／GPU演算 |
 |<#FFE3A3> 黄 | LAN転送／GPUへのデータ配置 |
-棒は実行区間のみ。待機棒・縦のライフラインは表示しない。
+縦の破線は主体の位置。棒は実行・転送区間のみ。
+待機棒は表示しない。
 破線矢印は結果・完了。高さは実測時間ではない。
 endlegend
 
