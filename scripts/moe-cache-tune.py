@@ -215,7 +215,7 @@ class ClassLRU:
             raise RuntimeError("no MoE cache victim")
         return res
 
-    def plan(self, il, ids, n_used, n_zero, n_cpu):
+    def plan(self, il, ids, n_used, n_zero, n_cpu, place=None):
         """returns (uploaded, computed on the CPU)"""
         self.seen_gen += 1
         seen, gen = self.seen, self.seen_gen
@@ -269,6 +269,10 @@ class ClassLRU:
         misses.sort()
         for e in misses:
             s = self.victim(il)
+            if place is not None:
+                s = place(il, e, s)
+                if s is None:  # uploaded to a temporary slot for this layer
+                    continue
             key = self.key_of[s]
             if key >= 0:
                 self.slot_map[key // self.n_expert][key % self.n_expert] = n_slots
