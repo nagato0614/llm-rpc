@@ -1,0 +1,24 @@
+{
+  "devices": "MTL0,RPC0,RPC1",
+  "tensor_split": "38,27,35",
+  "context": 8192,
+  "capture_compute": -1,
+  "extra_args": [
+    "--no-warmup",
+    "--override-tensor",
+    "^(output|hc_head_read|output_norm)\\.weight$=MTL0,^token_embd\\.weight$=RPC1[127.0.0.1:50052]"
+  ],
+  "mapping": {
+    "MTL0": "Mac Apple M2 Pro",
+    "RPC0": "Linux explicit CUDA0",
+    "RPC1": "Linux explicit CPU"
+  },
+  "source_revision": "cf11ccf42ac683a251039bb1353d98f52855d5b3",
+  "rpc_threads": 4,
+  "rpc_debug_level": 2,
+  "verbose": true,
+  "mac_binary": "build-metal-rpc-cache/bin/llama-server",
+  "rpc_binary": "build-cuda-rpc-cache/bin/ggml-rpc-server",
+  "client_rpc_debug_level": 0,
+  "source_patch": "patches/rpc-moe-cache-v2.patch"
+}

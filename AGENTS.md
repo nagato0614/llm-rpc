@@ -1,3 +1,18 @@
+# Instructions for nagato0614/llm-rpc
+
+This working tree is the user's independent fork of ggml-org/llama.cpp. The fork-specific rules below apply here; the original upstream instructions are retained below for reference.
+
+- The user has explicitly authorized committing completed code, documentation, and deployment-tool changes and pushing them to `origin` (`nagato0614/llm-rpc`) after each task. Do not ask again for routine commits or pushes to this fork. Discussion-only tasks do not need empty commits.
+- Use `main` as the shared branch and preserve `nano-rpc-base` at upstream commit `cf11ccf42ac683a251039bb1353d98f52855d5b3`. Include `Assisted-by: Codex` in commits assisted by Codex.
+- Keep changes focused. Verify the relevant checks before committing. Publish source and documentation only; never add model weights, credentials, SSH keys, generated Codex homes, logs, caches, or builds.
+- The `upstream` remote identifies the original project. Do not push, open PRs, or post comments there as part of the routine fork workflow.
+- `deployment/` contains version-controlled copies of the existing external runtime scripts, configuration presets, tests, and documentation. Keep these copies synchronized with authorized changes to the runtime workspace. Applying deployment files or rebuilding is a separate step from pulling source.
+- Synchronize the Linux source with fast-forward-only updates and check for local changes first. Do not discard unmatched work or restart inference merely to synchronize Git.
+- Actual inference and agent smoke tests must use only the provided local Nano, through the loopback API and LAN SSH tunnels. GitHub is for source distribution, not inference.
+- The proposed Linux-local execution and cache-control redesign remains a design proposal. This repository setup does not authorize implementing it.
+
+---
+
 # Instructions for llama.cpp
 
 AI-generated code is allowed. The user is 100% responsible for every line, however it was produced. Codebase guidelines: [CONTRIBUTING.md](CONTRIBUTING.md)

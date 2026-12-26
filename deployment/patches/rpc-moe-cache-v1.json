@@ -1,0 +1,12 @@
+{
+  "base_revision": "cf11ccf42ac683a251039bb1353d98f52855d5b3",
+  "created_at": "2026-12-26T09:23:46.434849+09:00",
+  "patch_sha256": "9cf8dc2a343efd6806cf5f3653c315a35478cade005005cf1188053df572d427",
+  "files": {
+    "ggml/include/ggml-rpc.h": "9039c9d3432f003348d53dd577783fc6a6fb5e767c6b1a252bf3ce6411dd0ee8",
+    "ggml/src/ggml-rpc/ggml-rpc.cpp": "9bbcfcaee85354176170b658584e8348d87f5a8369cdcee658f18f40a21a7bf9",
+    "src/llama-context.cpp": "2f6601196055ed8ddf91131d96ab3f04440d077f6f905f34591a7b48cca88f07",
+    "src/llama-moe-cache.cpp": "97e1ad9d0d4f6f872fc02758de7eaf4fe6f1df7a9071024103264dce0be46745",
+    "common/arg.cpp": "b95d6e5d41f3194aae5da8c34d8961ba36a69201b9fb2ca02ffe9cccf101a52e"
+  }
+}

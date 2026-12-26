@@ -1,0 +1,19 @@
+{
+  "devices": "MTL0,RPC0,RPC1",
+  "tensor_split": "38,27,35",
+  "context": 65536,
+  "capture_compute": -1,
+  "extra_args": [
+    "--override-tensor",
+    "^(output|hc_head_read|output_norm)\\.weight$=MTL0,^token_embd\\.weight$=RPC1[127.0.0.1:50052]"
+  ],
+  "mapping": {
+    "MTL0": "Mac Apple M2 Pro",
+    "RPC0": "Linux explicit CUDA0",
+    "RPC1": "Linux explicit CPU"
+  },
+  "source_revision": "cf11ccf42ac683a251039bb1353d98f52855d5b3",
+  "rpc_threads": 4,
+  "rpc_debug_level": 0,
+  "verbose": false
+}

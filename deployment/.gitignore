@@ -1,0 +1,15 @@
+# Runtime data never belongs in this source snapshot.
+models/
+logs/
+state/
+cache/
+codex-home/
+agent-tests/
+build-*/
+src/
+src-cache/
+__pycache__/
+*.pyc
+.env
+.env.*
+auth.json
