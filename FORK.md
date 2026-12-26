@@ -11,6 +11,7 @@ The fixed upstream base is `cf11ccf42ac683a251039bb1353d98f52855d5b3`, tagged `n
 - Let the MoE cache use expert weights stored in remote CPU memory, with CPU work for a share of cache misses.
 - Perform CPU/CUDA copies within the Linux server and queue ordered copies without a reply for every tensor.
 - Use experimental RPC protocol 14 on both peers. Do not mix these binaries with upstream protocol 12 or the earlier local protocol 13.
+- Add an opt-in single-layer Nano pilot with fixed Metal/CUDA/Linux CPU expert banks, independent branch scheduling, a serial comparison mode, numerical reference checks, and optional GPU timing traces. See [the pilot scope and controls](deployment/EXPERT-PARALLEL.md); it is not the default placement.
 
 ## Recorded validation and limits
 
@@ -18,7 +19,7 @@ The provided Nano GGUF was tested on an Apple M2 Pro Mac with 32 GB unified memo
 
 The controlled short-prompt comparison used context 8192, 40 input tokens, 128 output tokens, seed 42, temperature 0, low reasoning, and three cold/reuse pairs per configuration. The cache-disabled extension produced about 9.4 tokens/s; the 10 GiB cache configuration produced about 3.6 tokens/s and used more Linux CPU time. Placement, threads, and ubatch also differed between these configurations, so this is not an isolated measurement of the cache flag alone.
 
-The cache policy still runs on the Mac and introduces per-layer control and synchronization traffic. The current design priority is [fixed-placement concurrent execution of independent Nano branches and expert subsets on Mac Metal and Linux CUDA/CPU](plan.md), without runtime weight migration or LRU. The earlier [Linux-local cache control and block execution proposal](docs/nano-plan/linux-block-plan.md) remains a comparison. Neither proposal is implemented. See [RESULT.md](RESULT.md) for the consolidated results and [deployment/CACHE-RESULTS.md](deployment/CACHE-RESULTS.md) for the cache trial details. Claims apply to this setup and fixture, not to other models or machines.
+The earlier cache policy still runs on the Mac and introduces per-layer control and synchronization traffic. The current design priority is [fixed-placement concurrent execution of independent Nano branches and expert subsets on Mac Metal and Linux CUDA/CPU](plan.md), without runtime weight migration or LRU. The new pilot covers one layer only. The earlier [Linux-local cache control and block execution proposal](docs/nano-plan/linux-block-plan.md) remains unimplemented. See [RESULT.md](RESULT.md) for the consolidated results and [deployment/CACHE-RESULTS.md](deployment/CACHE-RESULTS.md) for the cache trial details. Claims apply to this setup and fixture, not to other models or machines.
 
 ## Source sharing
 

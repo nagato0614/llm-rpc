@@ -1,4 +1,5 @@
 #include "models.h"
+#include "llama-expert-parallel.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
 
@@ -253,6 +254,8 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
         const auto & l = model.layers[il];
         auto * cur      = read(l.hc_attn_read, l.attn_norm, il);
         auto * shortcut = l.hc_moe_read ? read(l.hc_moe_read, l.ffn_pre_exp_norm, il) : nullptr;
+        auto * pending = shortcut && expert_parallel && expert_parallel->enabled(il, n_tokens) ?
+            build_moe_routed(shortcut, il) : nullptr;
         cb(cur, "attn_norm", il);
         ggml_build_forward_expand(gf, cur);
         if (hparams.is_recr(il)) {
@@ -264,7 +267,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
         if (l.ffn_norm) {
             cur = read(l.hc_ffn_read, l.ffn_norm, il);
             if (shortcut) {
-                cur = build_moe(cur, shortcut, il);
+                cur = build_moe(cur, shortcut, il, pending);
             } else {
                 cur = build_ffn(cur,
                         l.ffn_up,   nullptr,
@@ -316,7 +319,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
     return build_attn(inp->get_attn(), l.wo, nullptr, q, k, v, nullptr, nullptr, nullptr, 1.0f/sqrtf(n_embd_head_k), il, mask);
 }
 
-ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il) {
+ggml_tensor * llama_model_nemochonk::graph::build_moe_routed(ggml_tensor * routed, int il) {
     const auto & l = model.layers[il];
     auto * logits = build_lora_mm(l.ffn_gate_inp, routed);
     auto * latent = build_lora_mm(l.ffn_latent_down, routed);
@@ -331,6 +334,12 @@ ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tens
             hparams.expert_weights_scale,
             (llama_expert_gating_func_type) hparams.expert_gating_func,
             il, logits);
+    return latent;
+}
+
+ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il, ggml_tensor * pending) {
+    const auto & l = model.layers[il];
+    auto * latent = pending ? pending : build_moe_routed(routed, il);
     latent = build_norm(latent, l.ffn_routed_norm, nullptr, LLM_NORM_RMS, il);
     auto * shared = build_ffn(x,
             l.ffn_up_shexp,   nullptr,

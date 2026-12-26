@@ -11,6 +11,7 @@
 #import <Foundation/Foundation.h>
 
 #import <Metal/Metal.h>
+#import <mach/mach_time.h>
 
 #undef MIN
 #undef MAX
@@ -23,6 +24,28 @@
 struct ggml_metal_command_buffer {
     id<MTLCommandBuffer> obj;
 };
+
+// Optional device intervals in the host monotonic time domain, without waiting for the GPU.
+static void ggml_metal_trace_command(id<MTLCommandBuffer> command, const struct ggml_cgraph * graph) {
+    const char * enabled = getenv("GGML_METAL_TRACE_TIMESTAMPS");
+    if (!enabled || strcmp(enabled, "1") != 0 || graph->n_nodes == 0) {
+        return;
+    }
+    NSString * name = [NSString stringWithUTF8String:ggml_graph_node(graph, graph->n_nodes - 1)->name];
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        mach_timebase_info_data_t timebase;
+        mach_timebase_info(&timebase);
+        const double before = (double) ggml_time_us();
+        const double host = (double) mach_absolute_time()*timebase.numer/timebase.denom/1000.0;
+        const double after = (double) ggml_time_us();
+        const double offset = (before + after)/2.0 - host;
+        if (done.GPUStartTime > 0 && done.GPUEndTime >= done.GPUStartTime) {
+            GGML_LOG_INFO("metal_gpu_trace: tensor=%s start_us=%.3f end_us=%.3f clock_error_us=%.3f\n",
+                          [name UTF8String], done.GPUStartTime*1e6 + offset,
+                          done.GPUEndTime*1e6 + offset, (after - before)/2.0 + 1.0);
+        }
+    }];
+}
 
 struct ggml_metal {
     char name[128];
@@ -578,6 +601,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
                 i1 = MIN(i1, gf->n_nodes);
 
                 id<MTLCommandBuffer> cmd_buf = [queue commandBufferWithUnretainedReferences];
+                ggml_metal_trace_command(cmd_buf, gf);
                 [cmd_buf retain];
                 [cmd_buf enqueue];
 
@@ -612,6 +636,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
         // cmd_buf[n_cb]
         {
             id<MTLCommandBuffer> cmd_buf = [queue commandBufferWithUnretainedReferences];
+            ggml_metal_trace_command(cmd_buf, gf);
             [cmd_buf retain];
 
             if (ctx->cmd_bufs[n_cb].obj) {
@@ -631,6 +656,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
         // cmd_buf[0.. n_cb)
         for (int cb_idx = 0; cb_idx < n_cb; ++cb_idx) {
             id<MTLCommandBuffer> cmd_buf = [queue commandBufferWithUnretainedReferences];
+            ggml_metal_trace_command(cmd_buf, gf);
             [cmd_buf retain];
 
             if (ctx->cmd_bufs[cb_idx].obj) {

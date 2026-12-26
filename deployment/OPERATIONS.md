@@ -112,6 +112,25 @@ OS側のサンドボックスで、Codexとそのツールの外向き通信を�
 
 ## 独立した検証・再ビルド
 
+### 固定エキスパート並列版の試験
+
+[EXPERT-PARALLEL.md](EXPERT-PARALLEL.md)の1層限定・追加メモリ・未達条件を確認してください。既定設定には採用していません。Macはこのforkの最新ソースで`build-metal-rpc-cache`を再ビルドし、runtimeの`scripts/`と`configs/`に対応するdeploymentコピーを適用します。Linuxの既存RPC14バイナリを使い、wire形式は変更しません。
+
+既存のAPIとLinuxサービスに処理中の仕事がないことを確認し、管理下のNanoを停止した状態からruntimeルートで実行します。低水準の`control.py`を使うため、通常の`start-nano.sh`のbusy確認を通る手順ではありません。無関係なサービスは停止しません。
+
+```bash
+cd /Users/toru/project/llm/nano-rpc
+python3 -c 'from pathlib import Path; p=Path("state/expert-parallel-mode.new"); p.write_text("verify\n"); p.replace("state/expert-parallel-mode")'
+python3 scripts/control.py rpc-start
+python3 scripts/control.py distributed-start --config configs/mac-host-expert-parallel-trial.json
+python3 scripts/control.py health --timeout 600
+python3 scripts/test-expert-parallel.py short-verify --mode verify --runs 1 --tokens 32
+```
+
+この起動は`state/distributed.json`を上書きしません。`rpc-start`はその既定ファイルのRPCバイナリ・CPUスレッド設定を読むため、今回のRPC14・CPU4であることを先に確認します。異なるプロトコルのRPCへ接続しません。modeファイルを`parallel`へ変更すると参照計算が無効になりますが、試験中のAPI slotがidleのときだけ原子的に変更してください。
+
+Nano Codexを試す場合は、試験contextに合わせ`python3 scripts/configure-codex.py --context 8192`を実行し、既存の`scripts/codex-nano.py`を使います。試験後は`python3 scripts/control.py stop`で停止し、`python3 scripts/configure-codex.py`で専用カタログを既定ファイルのcontextへ戻します。通常運用を再開するときは既存の`start-nano.sh`を使います。試験で遅かった構成を通常設定にコピーしません。
+
 ```bash
 python3 scripts/control.py health --timeout 3
 bash scripts/build-mac.sh

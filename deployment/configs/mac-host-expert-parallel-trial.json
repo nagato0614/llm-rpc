@@ -1,0 +1,37 @@
+{
+  "devices": "MTL0,RPC0,RPC1",
+  "tensor_split": "38,27,35",
+  "context": 8192,
+  "capture_compute": -1,
+  "extra_args": [
+    "--override-tensor",
+    "^(output|hc_head_read|output_norm)\\.weight$=MTL0,^token_embd\\.weight$=RPC1[127.0.0.1:50052]",
+    "-lv",
+    "4"
+  ],
+  "mapping": {
+    "MTL0": "Mac Apple M2 Pro",
+    "RPC0": "Linux explicit CUDA0",
+    "RPC1": "Linux explicit CPU"
+  },
+  "source_revision": "cf11ccf42ac683a251039bb1353d98f52855d5b3",
+  "rpc_threads": 4,
+  "rpc_debug_level": 0,
+  "verbose": false,
+  "mac_binary": "build-metal-rpc-cache/bin/llama-server",
+  "rpc_binary": "build-cuda-rpc-cache/bin/ggml-rpc-server",
+  "client_rpc_debug_level": 0,
+  "source_patch": "patches/rpc-moe-cache-v2.patch",
+  "ubatch": 128,
+  "prompt_cache_dir": "/Users/toru/project/llm/nano-rpc/cache/expert-parallel-prompts",
+  "env": {
+    "LLAMA_NANO_EXPERT_LAYER": "3",
+    "LLAMA_NANO_EXPERT_METAL": "128",
+    "LLAMA_NANO_EXPERT_CUDA": "128",
+    "LLAMA_NANO_EXPERT_VERIFY": "1",
+    "GGML_METAL_TRACE_TIMESTAMPS": "1",
+    "LLAMA_NANO_EXPERT_MAX_TOKENS": "128",
+    "LLAMA_NANO_EXPERT_CONTROL_FILE": "/Users/toru/project/llm/nano-rpc/state/expert-parallel-mode"
+  },
+  "source_feature": "fixed-expert-parallel-pilot"
+}
