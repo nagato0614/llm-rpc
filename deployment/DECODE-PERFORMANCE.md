@@ -1,5 +1,45 @@
 # Linux 単体と Mac 分散の Nano 生成速度
 
+## 高速サーバーとMac側のCodexを使う
+
+Linuxで `~/project/llm/start-nano-fast.sh` を実行すると、systemdユーザーサービス `nano-fast.service` が起動する。初回はモデルのロードを待つ。準備完了後に端末を閉じてもサービスは稼働する。再実行すると起動済みのサービスの準備状態を確認する。
+
+Macでは、操作したいプロジェクトで `~/project/llm/start-codex-nano.sh` を実行する。MacのランチャーからもSSHでLinuxの高速サーバーを起動できる。Codexのファイル編集とコマンド実行はMac側。推論は各セッション専用のSSHトンネル経由でLinuxの `127.0.0.1:8080` に送られる。終了するとそのトンネルを閉じる。
+
+```bash
+# Macで対話を開始
+~/project/llm/start-codex-nano.sh -C ~/project/my-app
+
+# Macで接続先のモデルIDを表示
+~/project/llm/start-codex-nano.sh --list-models
+
+# Linuxでログを表示、または明示的にサービスを停止
+journalctl --user -u nano-fast.service -f
+~/project/llm/start-nano-fast.sh --stop
+```
+
+サーバーは選択行数の上限を伝える版、コンテキスト534,528、1スロット、dio、MoEキャッシュ5,120 MiB、CPU分担50%、ubatch 32、8スレッド。モデルは提供済みのMXFP4版、KVはq8_0、画像プロジェクタはCPUを使用する。実配備したバイナリで250,032入力・1,024生成の動作確認は30.84 tok/s（1回）で、6項目の機能検査に合格した。測定や別サーバーがGPUまたは8080番を使用中なら起動コマンドが使用中の情報を表示する。該当ジョブの終了後に起動できる。
+
+### 高速版の再ビルド
+
+Linuxの配備先は `~/project/llm/nano-mac-rpc/fast-runtime/bin`。既に配備済みの環境ではビルド操作は不要。作り直すときは高速サーバーを停止し、次をLinuxで実行する。提供済みのCUDA版ggmlも実行ファイルと一緒に配置する。
+
+```bash
+set -e
+cd ~/project/llm/nano-mac-rpc
+cmake_bin="$HOME/project/llm/.tools/cmake-3.31.8-linux-x86_64/bin/cmake"
+"$cmake_bin" --install ../llama.cpp/build-cuda/ggml --prefix "$PWD/build-fast-ggml"
+"$cmake_bin" -S src-cache -B build-fast-server -DCMAKE_BUILD_TYPE=Release \
+    -DLLAMA_USE_SYSTEM_GGML=ON -DCMAKE_PREFIX_PATH="$PWD/build-fast-ggml" \
+    -DGGML_CUDA=ON -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+"$cmake_bin" --build build-fast-server --target llama-server -j 2
+mkdir -p fast-runtime/bin
+cp -a build-fast-server/bin/. fast-runtime/bin/
+cp -a build-fast-ggml/lib/libggml*.so* fast-runtime/bin/
+install -m 0644 src-cache/deployment/scripts/linux-baseline.sh .
+install -m 0755 src-cache/deployment/scripts/start-nano-fast.sh ../start-nano-fast.sh
+```
+
 ## 50万入力の評価
 
 正式な判定対象は、同じモデルに実入力500,000トークンを渡し、1リクエストで16,384または32,768トークンを生成したときの全生成区間の平均速度。各条件3回の中央値で30 tok/s以上を確認する。2026-12-26 17:15 JST時点では正式測定の完了数は両条件とも0。短文での34.46 tok/sは予備測定値。

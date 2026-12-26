@@ -10,7 +10,7 @@ MOE_CACHE_MIB="${NANO_MOE_CACHE_MIB:-4096}"
 CPU_SHARE="${NANO_MOE_CPU_SHARE:-0.5}"
 PROMPT_CACHE="${NANO_PROMPT_CACHE_DIR:-$ROOT/cache/baseline-prompts-$CTX}"
 mkdir -p "$PROMPT_CACHE" "$ROOT/logs"
-exec "$PROJECT/llama.cpp/build-cuda/bin/llama-server" \
+exec "${NANO_SERVER_BIN:-$PROJECT/llama.cpp/build-cuda/bin/llama-server}" \
   -m "$PROJECT/models/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf" \
   --mmproj "$PROJECT/models/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf" --no-mmproj-offload \
   --host 127.0.0.1 --port 8080 --alias nano-local \
