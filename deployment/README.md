@@ -29,16 +29,17 @@ install -m 0755 deployment/nano-token-graph.sh ~/project/llm/nano-token-graph.sh
 
 ## Codex の会話ログ
 
-Mac・Linuxのどちらでも、`~/project/llm` で次のコマンドを使える。MacからはNano用SSH鍵でLinuxの `logs/llama-api/` を参照する。
+Macの `~/project/llm` で、高速版 `start-codex-nano.sh` の会話を確認できる。CodexがMacの `${CODEX_HOME:-~/.codex}/sessions/` に保存した `lan_llm` の `nano-local` ターンを読む。ツール呼び出しと結果も表示する。
 
 ```bash
-./codex-nano-chat-log.sh                 # 新着を監視。Ctrl+Cで終了
-./codex-nano-chat-log.sh --list          # 保存済みリクエストのID一覧
+./codex-nano-chat-log.sh --latest        # 最後に更新された会話を先頭から表示
+./codex-nano-chat-log.sh                 # 端末で新着を監視。Ctrl+Cで終了
+./codex-nano-chat-log.sh --list          # 保存済みセッションのID一覧
 ./codex-nano-chat-log.sh --show ID       # IDまたは一意な先頭部分で会話を表示
 ./codex-nano-chat-log.sh --follow --output-only
 ```
 
-監視に表示されるのはAPIプロキシがアーカイブに記録した会話。高速版の `start-codex-nano.sh` はサーバーに直接接続するため、そのセッションの新着はここには記録されない。共通スクリプトを更新したら、両機の `src-cache/` で次を実行する。
+新着はCodexが各項目をセッションに書き込んだ時点で表示する。LinuxのAPIプロキシの記録をMacから開くには `./codex-nano-chat-log.sh --proxy --list` のように先頭に `--proxy` を付ける。Linuxでの既定は従来どおりプロキシのログ。共通スクリプトを更新したら、両機の `src-cache/` で次を実行する。
 
 ```bash
 install -m 0755 deployment/codex-nano-chat-log.sh ~/project/llm/codex-nano-chat-log.sh

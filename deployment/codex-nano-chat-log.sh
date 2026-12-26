@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $(uname -s) == Darwin ]]; then
+source_mode=proxy
+if [[ ${1:-} == --proxy ]]; then
+    shift
+elif [[ $(uname -s) == Darwin && ${1:-} != --record-api && ${1:-} != --sync ]]; then
+    source_mode=sessions
+fi
+if [[ $source_mode == proxy && $(uname -s) == Darwin ]]; then
     tty_option=-T
     if [[ -t 0 && -t 1 ]]; then tty_option=-t; fi
     remote_args=$(python3 -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' "$@")
@@ -12,7 +18,7 @@ if [[ $(uname -s) == Darwin ]]; then
 fi
 
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-exec python3 - "$project_dir/logs/llama-api" "$@" 3<&0 <<'PY'
+exec python3 - "$project_dir/logs/llama-api" "$source_mode" "$@" 3<&0 <<'PY'
 import argparse
 from datetime import datetime
 import fcntl
@@ -24,23 +30,27 @@ import sys
 import time
 
 archive = Path(sys.argv[1])
+local_sessions = sys.argv[2] == "sessions"
 max_bytes = 500_000_000
 request_id = re.compile(r"[a-f0-9]{32}")
 terminal_controls = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 chat_roles = {"user": "ユーザー", "assistant": "アシスタント"}
 directions = {"input": "入力", "output": "出力", "progress": "途中", "reasoning": "推論中", "tool": "ツール呼び出し"}
 parser = argparse.ArgumentParser(
-    prog="codex-nano-chat-log.sh", description="llama.cpp の会話本文を入力と出力に分けて表示します。"
+    prog="codex-nano-chat-log.sh", description="MacのNano会話を表示（旧APIログは --proxy を先頭に指定）。" if local_sessions else "llama.cpp の会話本文を表示します。"
 )
 mode = parser.add_mutually_exclusive_group()
-mode.add_argument("--list", action="store_true", help="保存したリクエスト一覧")
-mode.add_argument("--show", metavar="ID", help="リクエスト ID を指定して表示（先頭数文字でも可）")
-mode.add_argument("--follow", action="store_true", help="推論 API の新着を表示")
+mode.add_argument("--list", action="store_true", help="保存した会話のID一覧")
+mode.add_argument("--show", metavar="ID", help="IDを指定して表示（先頭数文字でも可）")
+mode.add_argument("--follow", action="store_true", help="新着を監視")
 mode.add_argument("--once", action="store_true", help="保存した入出力を一度だけ表示")
-mode.add_argument("--sync", action="store_true", help="保存容量を確認し、上限を超えた分を削除")
-mode.add_argument("--record-api", action="store_true", help=argparse.SUPPRESS)
+if local_sessions:
+    mode.add_argument("--latest", action="store_true", help="最近更新されたNano会話を表示")
+else:
+    mode.add_argument("--sync", action="store_true", help="保存容量を確認し、上限を超えた分を削除")
+    mode.add_argument("--record-api", action="store_true", help=argparse.SUPPRESS)
 parser.add_argument("--output-only", action="store_true", help="出力・推論・ツール呼び出しを表示")
-args = parser.parse_args(sys.argv[2:])
+args = parser.parse_args(sys.argv[3:])
 
 
 def archive_paths():
@@ -173,6 +183,12 @@ def error_text(body):
     return "\n\n".join(detail for detail in details if detail)
 
 
+def print_section(label, timestamp, rid, text, details=()):
+    header = "  ".join([label, timestamp, f"#{rid}", *details])
+    text = terminal_controls.sub(lambda match: f"\\x{ord(match[0]):02x}", text.replace("\r\n", "\n"))
+    print(f"--- {header} ---\n{text or '（会話本文なし）'}\n", flush=True)
+
+
 def display(line, reasoning_seen):
     try:
         event = json.loads(line)
@@ -196,11 +212,6 @@ def display(line, reasoning_seen):
         details.append("中断")
         body = body.get("body")
 
-    def print_section(label, text):
-        header = "  ".join([label, timestamp, f"#{rid[:8]}", *details])
-        text = terminal_controls.sub(lambda match: f"\\x{ord(match[0]):02x}", text.replace("\r\n", "\n"))
-        print(f"--- {header} ---\n{text or '（会話本文なし）'}\n", flush=True)
-
     if isinstance(body, dict):
         if body.get("truncated"):
             details.append("一部のみ")
@@ -212,13 +223,123 @@ def display(line, reasoning_seen):
             text = input_text(body)
         else:
             if not reasoning_seen and (reasoning := output_reasoning(body)):
-                print_section("推論", reasoning)
+                print_section("推論", timestamp, rid[:8], reasoning, details)
             text = output_text(body) or error_text(body)
     else:
         text = content_text(body)
 
-    print_section(directions[direction], text)
+    print_section(directions[direction], timestamp, rid[:8], text, details)
     return reasoning_seen or (direction == "reasoning" and bool(text))
+
+
+def session_header(stream):
+    """Return (session ID, first Nano turn offset), False for other providers, or None if pending."""
+    line = stream.readline()
+    if not line.endswith(b"\n"):
+        return None
+    meta = json.loads(line).get("payload", {})
+    if meta.get("model_provider") != "lan_llm":
+        return False
+    for line in stream:
+        if b'"turn_context"' in line[:120] and line.endswith(b"\n"):
+            event = json.loads(line)
+            if event.get("type") == "turn_context" and event["payload"].get("model") == "nano-local":
+                return meta["id"], stream.tell()
+    return None
+
+
+def display_session(event, sid):
+    item = event.get("payload", {})
+    kind = item.get("type")
+    if event.get("type") == "event_msg" and kind == "item_completed":
+        message = item.get("item", {})
+        if message.get("type") != "UserMessage" or args.output_only:
+            return
+        label, text = "入力", content_text(message.get("content"))
+    elif event.get("type") != "response_item":
+        return
+    elif kind == "message" and item.get("role") == "assistant":
+        label, text = "出力", content_text(item.get("content"))
+    elif kind == "reasoning":
+        label, text = "推論", output_reasoning({"output": [item]})
+    elif kind in ("function_call", "custom_tool_call"):
+        label = "ツール呼び出し"
+        text = "\n".join(filter(None, (item.get("name"), item.get("arguments") or item.get("input"))))
+    elif kind in ("function_call_output", "custom_tool_call_output"):
+        label, text = "ツール結果", content_text(item.get("output"))
+    else:
+        return
+    if text:
+        stamp = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).astimezone()
+        print_section(label, stamp.isoformat(sep=" ", timespec="seconds"), sid, text)
+
+
+def view_sessions():
+    root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    live = args.follow or (sys.stdout.isatty() and not any((args.list, args.show, args.latest, args.once)))
+    headers, offsets = {}, {}
+    first = True
+    while True:
+        sessions = []
+        for path in root.glob("*/*/*/rollout-*.jsonl"):
+            try:
+                info = path.stat()
+                key = (info.st_dev, info.st_ino)
+                if key not in headers:
+                    with path.open("rb") as stream:
+                        header = session_header(stream)
+                    if header is None:
+                        continue
+                    headers[key] = header
+                if headers[key]:
+                    sid, start = headers[key]
+                    sessions.append((info.st_mtime_ns, path, key, sid, start, info.st_size))
+            except FileNotFoundError:
+                continue
+        sessions.sort()
+        if args.list:
+            for mtime, path, key, sid, start, size in reversed(sessions):
+                stamp = datetime.fromtimestamp(mtime / 1e9).astimezone().isoformat(timespec="seconds")
+                print(f"{stamp}  {sid}  {size:,} bytes")
+            return
+        if args.show:
+            sessions = [entry for entry in sessions if entry[3].startswith(args.show.lower())]
+            if len(sessions) != 1:
+                parser.exit(1, "セッションIDを1件に絞れません。--list で確認してください。\n")
+        if args.latest:
+            sessions = sessions[-1:]
+        for _, path, key, sid, start, size in sessions:
+            position, active = offsets.get(key, (start, True))
+            if size == position:
+                continue
+            if size < position:
+                position, active = start, True
+            try:
+                with path.open("rb") as stream:
+                    stream.seek(position)
+                    while stream.tell() < size:
+                        line = stream.readline()
+                        if not line.endswith(b"\n"):
+                            break
+                        position = stream.tell()
+                        if first and live and b'"turn_context"' not in line[:120]:
+                            continue
+                        event = json.loads(line)
+                        if event.get("type") == "turn_context":
+                            active = event["payload"].get("model") == "nano-local"
+                        elif active and not (first and live):
+                            display_session(event, sid)
+                offsets[key] = position, active
+            except FileNotFoundError:
+                continue
+        if not live:
+            if not sessions:
+                print("保存されたNanoの会話はまだありません。")
+            return
+        if first:
+            print("MacのNano会話の新着を監視中。Ctrl+Cで終了。", flush=True)
+        first = False
+        time.sleep(1)
 
 
 def follow():
@@ -303,7 +424,10 @@ def main():
 
 
 try:
-    main()
+    if local_sessions:
+        view_sessions()
+    else:
+        main()
 except KeyboardInterrupt:
     pass
 except BrokenPipeError:
