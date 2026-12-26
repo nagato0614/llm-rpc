@@ -56,6 +56,7 @@ prompt_eval = re.compile(r"prompt eval time\s*=\s*([\d.]+) ms(?:\s*/\s*(\d+) tok
 completed = re.compile(
     r"eval time\s*=\s*([\d.]+) ms\s*/\s*(\d+) tokens.*?,\s*([\d.]+) tokens per second"
 )
+released = re.compile(r"stop processing: n_tokens = (\d+), truncated = 0\b")
 
 
 class Completion(NamedTuple):
@@ -67,6 +68,7 @@ class Completion(NamedTuple):
     prompt_seconds: Optional[float]
     evaluated_tokens: Optional[int]
     generation_seconds: float
+    input_tokens: Optional[int] = None
 
 
 class ApiRequest(NamedTuple):
@@ -79,6 +81,7 @@ class ApiRequest(NamedTuple):
 
 history = deque(maxlen=8)
 prompt_stats = {}
+awaiting_release = {}
 current = None
 status = "リクエスト待ち"
 measured_task = None
@@ -101,6 +104,7 @@ def consume(line, since_start, completed_at):
     if server_start in line:
         current = None
         prompt_stats.clear()
+        awaiting_release.clear()
         reset_running()
         status = "モデル読み込み中"
         return
@@ -113,6 +117,7 @@ def consume(line, since_start, completed_at):
         return
     number = int(task[1])
     if "processing task, is_child = 0" in line:
+        awaiting_release.pop(number, None)
         current = number
         reset_running()
         if since_start:
@@ -136,8 +141,13 @@ def consume(line, since_start, completed_at):
         observed = completed_at is None and since_start
         finished_at = time.time() if observed else completed_at
         prompt_seconds, evaluated_tokens = prompt_stats.pop(number, (None, None))
-        history.append(Completion(number, tokens, float(match[3]), finished_at, observed,
-                                  prompt_seconds, evaluated_tokens, generation_seconds))
+        entry = Completion(number, tokens, float(match[3]), finished_at, observed,
+                           prompt_seconds, evaluated_tokens, generation_seconds)
+        if use_journal and tokens > 0:
+            if len(history) == history.maxlen:
+                awaiting_release.pop(history[0].task, None)
+            awaiting_release[number] = entry
+        history.append(entry)
         if measured_task == number:
             completed_tokens += tokens
             completed_seconds += generation_seconds
@@ -145,7 +155,15 @@ def consume(line, since_start, completed_at):
         if current == number:
             current = None
             status = "リクエスト待ち"
+    elif "draft acceptance =" in line:
+        awaiting_release.pop(number, None)
     elif "stop processing:" in line or "send_error:" in line:
+        entry = awaiting_release.pop(number, None)
+        if entry is not None and (release := released.search(line)) and entry in history:
+            # At release the last sampled token has not been fed back into the slot.
+            input_tokens = int(release[1]) - (entry.tokens - 1)
+            if entry.evaluated_tokens is not None and input_tokens >= entry.evaluated_tokens:
+                history[history.index(entry)] = entry._replace(input_tokens=input_tokens)
         prompt_stats.pop(number, None)
         if current == number:
             current = None
@@ -532,9 +550,11 @@ def completion_table(entries, requests, columns):
             if entry.observed:
                 timestamp += "*"
         request = requests.get(entry)
-        input_tokens = request.input_tokens if request else None
+        input_tokens = request.input_tokens if request else entry.input_tokens
         cached_tokens = request.cached_tokens if request else None
-        first_token = estimate_first_token(entry, request)
+        if use_journal and input_tokens is not None and entry.evaluated_tokens is not None:
+            cached_tokens = input_tokens - entry.evaluated_tokens
+        first_token = entry.prompt_seconds if use_journal and entry.tokens > 0 else estimate_first_token(entry, request)
         evaluation = "—"
         if entry.prompt_seconds is not None:
             evaluation = f"{entry.prompt_seconds:.2f}"
@@ -588,7 +608,8 @@ def render(total_tokens, total_seconds, display_status, resources, resource_hist
         free_rows = rows - len(lines) - len(resource_section) - 4
         available = max(1, free_rows) if live else len(history)
         lines.extend(completion_table(list(history)[-available:], api_requests, columns))
-        lines.append("初トークンは推定（API経過 − 生成時間）  入力評価 = 秒/新規評価トークン数")
+        first_token_note = "初トークン = サーバー入力処理開始から最初のトークン生成まで" if use_journal else "初トークンは推定（API経過 − 生成時間）"
+        lines.append(f"{first_token_note}  入力評価 = 秒/新規評価トークン数")
     else:
         lines.append("完了した生成はまだありません。")
     lines.extend(resource_section)
