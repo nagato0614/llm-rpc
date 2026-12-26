@@ -2,6 +2,8 @@
 
 This is an opt-in implementation for one MoE layer of the provided NemoChonk Nano MXFP4 model. It keeps expert ownership fixed and uses separate backend graphs and buffers for Mac Metal, Linux CUDA, and Linux CPU. It does not implement the earlier Linux block/cache proposal or automatic placement optimization.
 
+今回の実装に対応する[シーケンス図](../docs/nano-plan/expert-parallel-sequence.md)では、白の連続ライフライン、非同期の3担当起動、`future.get()`による同期待ちを明示しています。
+
 ## Implemented scope
 
 - The trial targets layer 3. Expert IDs 0-127 run on Metal, 128-255 on CUDA, and 256-511 on Linux CPU. Each expert's complete up/down matrices remain together.
