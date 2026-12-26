@@ -1,0 +1,59 @@
+@startuml
+title 現在のRPC14キャッシュ試験：主要な制御依存（概念図）
+hide footbox
+autonumber
+skinparam shadowing false
+skinparam defaultFontName Hiragino Sans
+skinparam defaultFontSize 13
+skinparam sequenceMessageAlign center
+skinparam maxMessageSize 46
+
+box "Mac" #E8F1FF
+participant "Codex\n専用プロセス" as Codex
+participant "Host\nllama-server CPU制御" as Host
+participant "Metal\nMac GPUキュー" as Metal
+end box
+participant "Tunnel\nssh / sshd 転送路" as Tunnel #FFF4D6
+box "Linux：同じRPCサーバープロセス内" #EAF7EC
+participant "Worker\n既存RPC処理 CPU" as Worker
+participant "ExpertCPU\nCPU計算スレッド" as ExpertCPU
+participant "CUDA\nA4000 GPUキュー" as CUDA
+end box
+
+Codex -> Host : Nanoへの生成依頼
+note over Host, CUDA : 埋め込み等の準備は省略。以下は1 ubatchの代表的な流れ。
+Host -> Metal : 前半層を計算
+Metal --> Host : 前半の隠れ状態
+Host -> Tunnel : 後半への入力
+Tunnel -> Worker : Linuxへ転送
+
+loop Linux後半の層（MoE層ではキャッシュ制御を含む）
+  Host -> Tunnel : 細かなグラフ実行・状態取得の依頼
+  Tunnel -> Worker : RPC
+  Worker -> CUDA : Attention・ルーター等を実行
+  CUDA --> Worker : 実行結果・必要な選択情報
+  Worker --> Tunnel : 必要な状態・完了
+  Tunnel --> Host : Macの制御へ戻る
+  Host -> Host : キャッシュ選択・LRU等の管理
+  Host -> Tunnel : 転送・計算・同期の指示
+  Tunnel -> Worker : RPC
+  Worker -> CUDA : 必要な重みをLinux RAMからコピー\nGPU担当を計算
+  opt CPUへ割り当てたエキスパート
+    Worker -> ExpertCPU : RAM原本でCPU計算
+    ExpertCPU --> Worker : CPU結果
+  end
+  Worker -> CUDA : 必要な結果転送・合成
+  CUDA --> Worker : 層の完了
+  Worker --> Tunnel : 次の制御に必要な結果
+  Tunnel --> Host : Macが次を調整
+end
+
+Host -> Metal : 最終正規化・出力ヘッド
+Metal --> Host : logits
+Host -> Host : サンプリング
+Host --> Codex : 生成トークン
+note over Host, CUDA
+重みコピー自体はLinux内。Macの細かな制御・同期は残る。
+矢印数・順序は代表例で、個々のRPCパケットのトレースではない。
+end note
+@enduml

@@ -5,6 +5,7 @@ This repository is an independent derivative of [ggml-org/llama.cpp](https://git
 - Upstream base: [`cf11ccf42ac683a251039bb1353d98f52855d5b3`](https://github.com/ggml-org/llama.cpp/commit/cf11ccf42ac683a251039bb1353d98f52855d5b3), tagged `nano-rpc-base` here.
 - Local changes: remote CPU identification, RPC-backed MoE expert caching, and ordered server-local CPU/CUDA copies. The experimental RPC protocol is **14**, requiring matching client and server builds.
 - [Consolidated experiment results](RESULT.md) / [Fork scope, limitations, and comparisons](FORK.md) / [deployment sources and synchronization](deployment/README.md).
+- [Proposed Linux-local block execution and cache control](plan.md), with PlantUML diagrams. This is a design plan, not an implemented feature.
 - Compare this fork with its base: `git diff nano-rpc-base..main` or [GitHub compare](https://github.com/nagato0614/llm-rpc/compare/nano-rpc-base...main).
 
 In the recorded Nano tests, the cache-disabled RPC extension generated about 9.4 tokens/s; the 10 GiB host-controlled MoE cache generated about 3.6 tokens/s. The cache is experimental and is not the operational default. Full conditions are in [the cache experiment report](deployment/CACHE-RESULTS.md).

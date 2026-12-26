@@ -1,0 +1,49 @@
+@startuml
+title 提案構成：Linux連続ブロックの内部制御をLinuxへ移す（未実装）
+top to bottom direction
+skinparam shadowing false
+skinparam defaultFontName Hiragino Sans
+skinparam defaultFontSize 13
+skinparam componentStyle rectangle
+skinparam wrapWidth 180
+
+node "MacBook Pro / M2 Pro / 32 GB共有" as MAC #E8F1FF {
+  component "Nano専用Codex\nMacプロセス" as CODEX
+  component "llama-server / Host\n全体制御・サンプリング\n127.0.0.1:18080/v1" as HOST
+  component "Metal GPU\n前半 層0～15\n最終正規化・出力ヘッド" as METAL
+  storage "Macメモリ\n前半の重み・KV\nOS / Codex / 計算領域" as MMEM
+  CODEX --> HOST : Responses API
+  HOST --> METAL : 前半・ヘッドの実行
+  METAL -- MMEM
+}
+
+component "SSHトンネル / LAN\nMac ssh + Linux sshd\n転送のみ" as SSH #FFF4D6
+
+node "Linux / Ryzen 3700X / RAM 62.7 GiB" as LINUX #EAF7EC {
+  component "RPCサーバー内 Worker（追加予定）\n127.0.0.1:50052\n後半 層16～39の実行・KV管理\nキャッシュ判断・LRU・同期" as WORKER
+  component "ExpertCPU\n同一プロセスの計算スレッド\nCPU担当エキスパート" as CPU
+  component "CUDA GPU / RTX A4000 16 GiB\n後半のAttention・ルーター・共有FFN\nGPU担当エキスパート・結果の合成" as GPU
+  storage "Linux RAM\nエキスパート原本・CPU配置重み\n初期はトークン埋め込みも保持" as RAM
+  storage "CUDA VRAM\n常駐重み + キャッシュ複製\nKV + 計算・転送領域" as VRAM
+  WORKER --> GPU : 層・ルーティング・GPU経路
+  WORKER --> CPU : CPUミス経路
+  CPU -- RAM : 原本を読む
+  RAM --> GPU : Linux内RAM→CUDA転送
+  GPU -- VRAM
+  CPU --> GPU : CPU結果をLinux内で合成
+}
+
+HOST --> SSH : ブロック入口の隠れ状態 + メタデータ
+SSH --> WORKER : ブロック実行依頼
+WORKER ..> SSH : ブロック出口の隠れ状態 + 完了
+SSH ..> HOST : Metalヘッドへ
+
+note bottom of WORKER
+キャッシュID・スロット管理・層間中間値はLinux内。
+通常のggmlグラフRPCだけでは実現せず、実行部の追加が必要。
+end note
+note bottom of SSH
+埋め込み取得・初期化・障害処理の通信は別。
+全生成が1往復になるという意味ではない。
+end note
+@enduml

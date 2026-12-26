@@ -1,0 +1,103 @@
+@startuml
+title 提案：後半ブロック内でルーティング・キャッシュ・合成を完結（未実装）
+hide footbox
+autonumber
+skinparam shadowing false
+skinparam defaultFontName Hiragino Sans
+skinparam defaultFontSize 13
+skinparam sequenceMessageAlign center
+skinparam maxMessageSize 43
+
+box "Mac" #E8F1FF
+participant "Codex\n専用プロセス" as Codex
+participant "Host\nllama-server CPU制御" as Host
+participant "Metal\nMac GPUキュー" as Metal
+end box
+participant "Tunnel\nssh / sshd 転送路" as Tunnel #FFF4D6
+box "Linux：同じRPCサーバープロセス内" #EAF7EC
+participant "Worker\n追加するブロック実行・管理 CPU" as Worker
+participant "ExpertCPU\nCPU計算スレッド" as ExpertCPU
+participant "CUDA\nA4000 GPUキュー" as CUDA
+end box
+
+group 初期化：モデル・ブロックの寿命で1回
+  Host -> Tunnel : REGISTER_BLOCK（提案操作）\nモデルhash・層範囲・KV・配置
+  Tunnel -> Worker : 登録
+  Worker -> Worker : モデル一致確認・状態作成
+  Worker -> CUDA : 常駐重み・キャッシュ等を確保\nKV用の容量も見積もる
+  CUDA --> Worker : 準備完了
+  Worker --> Tunnel : block_id / capability
+  Tunnel --> Host : 使用可能なブロック
+end
+
+Codex -> Host : Nanoへの生成依頼
+group 新規sessionの場合（再利用時は位置・epochを照合）
+  Host -> Tunnel : OPEN_SESSION（提案操作）
+  Tunnel -> Worker : KV・位置・session状態を作成
+  Worker -> CUDA : Linux層のKVを準備
+  CUDA --> Worker : 準備完了
+  Worker --> Tunnel : session_id / epoch
+  Tunnel --> Host : 実行可能
+end
+loop 1 decode token または prefill ubatch
+  group 初期の配置では埋め込み取得の追加往復が残る
+    Host -> Tunnel : テキストのトークン埋め込み取得
+    Tunnel -> Worker : Linux CPUの埋め込み参照
+    Worker --> Tunnel : 埋め込み
+    Tunnel --> Host : 前半層の入力
+  end
+  Host -> Metal : 層0～15の計算
+  Metal --> Host : 境界の隠れ状態
+  Host -> Tunnel : RUN_BLOCK（提案操作）\n隠れ状態・位置・sequence・request ID
+  Tunnel -> Worker : 後半ブロックを1回依頼
+  activate Worker
+  loop 後半の連続層16～39
+    Worker -> CUDA : Attention・必要なKV更新等を実行
+    opt MoE層
+      Worker -> CUDA : ルーター・共有FFNを実行
+      CUDA --> Worker : 選択ID・係数（Linux内で参照）
+      Worker -> Worker : キャッシュ判断・LRU更新\nGPU担当とCPU担当を分ける
+      opt GPU担当にキャッシュミスあり
+        Worker -> CUDA : RAM原本→VRAMへ格納\n使用中スロットを保護
+        CUDA --> Worker : 必要な転送の完了
+      end
+      Worker -> CUDA : hit + 格納済みGPU担当を計算
+      opt CPU担当あり（GPU担当との重複なし）
+        Worker -> ExpertCPU : Linux RAM原本で計算
+        ExpertCPU --> Worker : CPU結果
+        Worker -> CUDA : CPU結果をLinux内で渡す
+      end
+      Worker -> CUDA : 係数・モデルの演算順に従い合成
+    end
+    Worker -> CUDA : 層の残りを完了・次層へ
+  end
+  CUDA --> Worker : 後半最後の隠れ状態・完了
+  Worker --> Tunnel : 隠れ状態・処理位置・集計計測
+  deactivate Worker
+  Tunnel --> Host : ブロック出口
+  opt logitsが必要な位置（通常はprefill最終位置／decode）
+    Host -> Metal : 最終正規化・出力ヘッド
+    Metal --> Host : logits
+    Host -> Host : サンプリング・終了判定
+    Host --> Codex : 生成トークン
+  end
+end
+
+opt sessionを保持せず終了する場合
+  Host -> Tunnel : RELEASE_SESSION（提案操作）
+  Tunnel -> Worker : 完了・取消を同期してから解放
+  Worker -> CUDA : このsessionのKV等を解放
+  CUDA --> Worker : 解放完了
+  Worker --> Tunnel : 完了
+  Tunnel --> Host : session終了
+end
+
+note over Worker, CUDA
+後半の層間状態・ID・LRU・CPU/CUDA合成はLinux内。
+CPU/GPUの重ね合わせは別の最適化。図は常時並列を意味しない。
+end note
+note over Host, Worker
+session解放時は完了・取消を同期してKV等を解放。
+通信断では推論を失敗させ、再接続だけで旧KVを再利用しない。
+end note
+@enduml
