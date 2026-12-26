@@ -18,7 +18,7 @@ The provided Nano GGUF was tested on an Apple M2 Pro Mac with 32 GB unified memo
 
 The controlled short-prompt comparison used context 8192, 40 input tokens, 128 output tokens, seed 42, temperature 0, low reasoning, and three cold/reuse pairs per configuration. The cache-disabled extension produced about 9.4 tokens/s; the 10 GiB cache configuration produced about 3.6 tokens/s and used more Linux CPU time. Placement, threads, and ubatch also differed between these configurations, so this is not an isolated measurement of the cache flag alone.
 
-The cache policy still runs on the Mac and introduces per-layer control and synchronization traffic. Linux-local cache control and block execution are described in [plan.md](plan.md) but are not implemented. See [RESULT.md](RESULT.md) for the consolidated results and [deployment/CACHE-RESULTS.md](deployment/CACHE-RESULTS.md) for the cache trial details. Claims apply to this setup and fixture, not to other models or machines.
+The cache policy still runs on the Mac and introduces per-layer control and synchronization traffic. The current design priority is [fixed-placement concurrent execution of independent Nano branches and expert subsets on Mac Metal and Linux CUDA/CPU](plan.md), without runtime weight migration or LRU. The earlier [Linux-local cache control and block execution proposal](docs/nano-plan/linux-block-plan.md) remains a comparison. Neither proposal is implemented. See [RESULT.md](RESULT.md) for the consolidated results and [deployment/CACHE-RESULTS.md](deployment/CACHE-RESULTS.md) for the cache trial details. Claims apply to this setup and fixture, not to other models or machines.
 
 ## Source sharing
 
