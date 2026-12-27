@@ -1732,7 +1732,7 @@ static void ggml_compute_forward_mul_mat_id_scale(
 
 static void ggml_compute_forward_mul_mat_id(
         const struct ggml_compute_params * params,
-              struct ggml_tensor * dst) {
+              struct ggml_tensor * dst, bool prequantized) {
 
     const struct ggml_tensor * src0 = dst->src[0];
     const struct ggml_tensor * src1 = dst->src[1];
@@ -1789,7 +1789,7 @@ static void ggml_compute_forward_mul_mat_id(
 
     GGML_ASSERT(params->wsize >= (size_t)((char *) wdata_cur - (char *) params->wdata));
 
-    if (src1->type != vec_dot_type) {
+    if (!prequantized && src1->type != vec_dot_type) {
         char * wdata = params->wdata;
 
         const size_t nbw0 = ggml_type_size(vec_dot_type);
@@ -2067,7 +2067,7 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             } break;
         case GGML_OP_MUL_MAT_ID:
             {
-                ggml_compute_forward_mul_mat_id(params, tensor);
+                ggml_compute_forward_mul_mat_id(params, tensor, false);
             } break;
         case GGML_OP_OUT_PROD:
             {
@@ -3267,6 +3267,67 @@ struct ggml_cplan ggml_graph_plan(
 // Returns the number of nodes skipped by fusion (>=1), or 0 if no fusion was applied.
 static bool ggml_cpu_disable_fusion = false;  // initialized once in ggml_cpu_init(), read-only afterwards
 
+static bool ggml_cpu_nano_fuse = false;
+
+// Match only the unscaled, contiguous, single-token NemoChonk expert chain.
+// The Down workspace already reserves a Q8_0 row for every routed position.
+static bool ggml_cpu_nano_activation(const struct ggml_cgraph * graph, int i,
+        const struct ggml_compute_params * params) {
+    const enum ggml_op ops[] = { GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE,
+                                GGML_OP_UNARY, GGML_OP_SQR };
+    if (i == 0 || i + 5 >= graph->n_nodes || !ggml_can_fuse(graph, i, ops, 5) ||
+        !ggml_node_has_n_uses(graph, i + 4, 1)) {
+        return false;
+    }
+    struct ggml_tensor ** nodes = graph->nodes + i;
+    const struct ggml_tensor * up = nodes[-1];
+    struct ggml_tensor * down = nodes[5];
+    if (up->op != GGML_OP_MUL_MAT_ID || down->op != GGML_OP_MUL_MAT_ID ||
+        nodes[0]->src[0] != up || down->src[1] != nodes[4] ||
+        up->src[2] != down->src[2] || up->src[3] || up->src[4] || down->src[3] || down->src[4] ||
+        up->src[0]->type != GGML_TYPE_MXFP4 || down->src[0]->type != GGML_TYPE_MXFP4 ||
+        up->type != GGML_TYPE_F32 || down->type != GGML_TYPE_F32 ||
+        up->ne[0] != 4096 || up->ne[1] != 10 || ggml_nrows(up) != 10 ||
+        down->ne[0] != 768 || down->ne[1] != 10 || ggml_nrows(down) != 10 ||
+        !ggml_is_contiguous(up) || !ggml_is_contiguous(down) || !ggml_is_contiguous(up->src[2]) ||
+        ggml_get_unary_op(nodes[1]) != GGML_UNARY_OP_TANH ||
+        ggml_get_unary_op(nodes[3]) != GGML_UNARY_OP_RELU ||
+        ggml_get_op_params_f32(nodes[0], 0) != 1.0f/16.0f ||
+        ggml_get_op_params_f32(nodes[2], 0) != 16.0f ||
+        ggml_get_op_params_f32(nodes[0], 1) != 0.0f || ggml_get_op_params_f32(nodes[2], 1) != 0.0f) {
+        return false;
+    }
+    for (int j = 0; j < 5; ++j) {
+        if (nodes[j]->type != GGML_TYPE_F32 || !ggml_is_contiguous(nodes[j]) ||
+            nodes[j]->src[0] != nodes[j-1]) {
+            return false;
+        }
+    }
+    const int32_t * ids = up->src[2]->data;
+    const float * input = up->data;
+    block_q8_0 * q = params->wdata;
+    const int blocks = 4096 / QK8_0;
+    for (int row = 0; row < 10; ++row) {
+        if (ids[row] < 0) {
+            continue;
+        }
+        for (int b = params->ith; b < blocks; b += params->nth) {
+            const int index = row * blocks + b;
+            float tile[QK8_0];
+            memcpy(tile, input + index * QK8_0, sizeof(tile));
+            ggml_vec_scale_f32(QK8_0, tile, 1.0f/16.0f);
+            ggml_vec_tanh_f32(QK8_0, tile, tile);
+            ggml_vec_scale_f32(QK8_0, tile, 16.0f);
+            ggml_vec_relu_f32(QK8_0, tile, tile);
+            ggml_vec_sqr_f32(QK8_0, tile, tile);
+            quantize_row_q8_0(tile, q + index, QK8_0);
+        }
+    }
+    // The normal Down barrier publishes the quantized rows before the dot products.
+    ggml_compute_forward_mul_mat_id(params, down, true);
+    return true;
+}
+
 static int ggml_cpu_try_fuse_ops(
         const struct ggml_cgraph * cgraph,
         const int node_n,
@@ -3278,6 +3339,11 @@ static int ggml_cpu_try_fuse_ops(
     }
 
     struct ggml_tensor * node = cgraph->nodes[node_n];
+
+    if (ggml_cpu_nano_fuse && node->op == GGML_OP_SCALE &&
+        ggml_cpu_nano_activation(cgraph, node_n, params)) {
+        return 5;
+    }
 
     if (node->op == GGML_OP_RMS_NORM) {
         // RMS_NORM + MUL fusion
@@ -4135,6 +4201,7 @@ void ggml_cpu_init(void) {
 #endif
 
         {
+            ggml_cpu_nano_fuse = getenv("GGML_CPU_NANO_FUSE") != NULL;
             const char * env = getenv("GGML_CPU_DISABLE_FUSION");
             ggml_cpu_disable_fusion = (env != NULL && atoi(env) == 1);
         }

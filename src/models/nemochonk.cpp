@@ -1,5 +1,8 @@
 #include "models.h"
 #include "llama-expert-parallel.h"
+#include "llama-moe-cache.h"
+#include <cstdlib>
+#include <cstring>
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
 
@@ -256,18 +259,42 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
         auto * shortcut = l.hc_moe_read ? read(l.hc_moe_read, l.ffn_pre_exp_norm, il) : nullptr;
         auto * pending = shortcut && expert_parallel && expert_parallel->enabled(il, n_tokens) ?
             build_moe_routed(shortcut, il) : nullptr;
-        cb(cur, "attn_norm", il);
-        ggml_build_forward_expand(gf, cur);
-        if (hparams.is_recr(il)) {
-            cur = build_gdp(inp->get_recr(), cur, il);
+        auto * shared = static_cast<ggml_tensor *>(nullptr);
+        const auto attention = [&] {
+            cb(cur, "attn_norm", il);
+            ggml_build_forward_expand(gf, cur);
+            cur = hparams.is_recr(il) ? build_gdp(inp->get_recr(), cur, il) : build_mqa(inp, cur, il);
+            write(l.hc_attn_mix, l.hc_attn_write, cur);
+            if (l.ffn_norm) {
+                cur = read(l.hc_ffn_read, l.ffn_norm, il);
+            }
+        };
+        const char * mode = std::getenv("NANO_SHORTCUT");
+        const bool cpu_only = mode && std::strcmp(mode, "cpu") == 0;
+        const bool early_shared = mode && std::strcmp(mode, "shared") == 0;
+        const bool early_fill = mode && std::strcmp(mode, "fill") == 0;
+        if (shortcut && l.ffn_norm && moe_cache && !pending && n_tokens == 1 &&
+                (cpu_only || early_fill || early_shared)) {
+            llama_moe_overlap overlap{*this, il, cpu_only, [&] {
+                attention();
+                if (early_shared) {
+                    shared = build_moe_shared(cur, il);
+                    ggml_build_forward_expand(gf, shared);
+                }
+            }};
+            struct restore_scope {
+                llama_moe_overlap * previous;
+                ~restore_scope() { llama_moe_overlap::current = previous; }
+            } restore{llama_moe_overlap::current};
+            llama_moe_overlap::current = &overlap;
+            pending = build_moe_routed(shortcut, il);
+            overlap.run(); // no in-graph cache lookup
         } else {
-            cur = build_mqa(inp, cur, il);
+            attention();
         }
-        write(l.hc_attn_mix, l.hc_attn_write, cur);
         if (l.ffn_norm) {
-            cur = read(l.hc_ffn_read, l.ffn_norm, il);
             if (shortcut) {
-                cur = build_moe(cur, shortcut, il, pending);
+                cur = build_moe(cur, shortcut, il, pending, shared);
             } else {
                 cur = build_ffn(cur,
                         l.ffn_up,   nullptr,
@@ -337,16 +364,23 @@ ggml_tensor * llama_model_nemochonk::graph::build_moe_routed(ggml_tensor * route
     return latent;
 }
 
-ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il, ggml_tensor * pending) {
+ggml_tensor * llama_model_nemochonk::graph::build_moe_shared(ggml_tensor * x, int il) {
     const auto & l = model.layers[il];
-    auto * latent = pending ? pending : build_moe_routed(routed, il);
-    latent = build_norm(latent, l.ffn_routed_norm, nullptr, LLM_NORM_RMS, il);
-    auto * shared = build_ffn(x,
+    return build_ffn(x,
             l.ffn_up_shexp,   nullptr,
             nullptr,          nullptr,
             l.ffn_down_shexp, nullptr,
             nullptr,
             LLM_FFN_RELU_SQR, LLM_FFN_PAR, il);
+}
+
+ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il, ggml_tensor * pending, ggml_tensor * shared) {
+    const auto & l = model.layers[il];
+    auto * latent = pending ? pending : build_moe_routed(routed, il);
+    latent = build_norm(latent, l.ffn_routed_norm, nullptr, LLM_NORM_RMS, il);
+    if (!shared) {
+        shared = build_moe_shared(x, il);
+    }
     return ggml_add(ctx0, shared, build_lora_mm(l.ffn_latent_up, latent));
 }
 

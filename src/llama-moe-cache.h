@@ -2,6 +2,7 @@
 
 #include "ggml-backend.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -9,6 +10,20 @@
 struct llama_model;
 struct llm_graph_context;
 struct llama_test_moe_cache_borrow_info;
+
+// One layer of a graph under construction. The callback emits the independent
+// attention branch between the host ticket and the GPU expert computations.
+struct llama_moe_overlap {
+    const llm_graph_context & graph;
+    int32_t layer;
+    bool defer_fills;
+    std::function<void()> emit;
+    ggml_tensor * fills = nullptr;
+    ggml_tensor * book = nullptr;
+
+    void run();
+    static thread_local llama_moe_overlap * current;
+};
 
 // the experts of a MoE layer, as llm_graph_context::build_moe_ffn passes them to the MoE cache
 struct llama_moe_cache_layer {

@@ -3063,6 +3063,21 @@ void llama_moe_cache::set_matmul_backend(const llm_graph_context & g, ggml_tenso
     ggml_backend_sched_set_tensor_backend(g.sched, mm, backend);
 }
 
+thread_local llama_moe_overlap * llama_moe_overlap::current = nullptr;
+
+void llama_moe_overlap::run() {
+    if (!emit) {
+        return;
+    }
+    auto callback = std::move(emit);
+    emit = nullptr;
+    callback();
+    if (fills) {
+        ggml_build_forward_expand(graph.gf, fills);
+        ggml_build_forward_expand(graph.gf, book);
+    }
+}
+
 llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g, const llama_moe_cache_layer & layer, ggml_tensor * selected_experts) const {
     const int32_t il = layer.il;
     ggml_context * ctx0 = g.ctx0;
@@ -3151,11 +3166,16 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
         }
 
         // add the copies now, so that the matmuls of the experts follow each other in the graph as they do with a slot map
-        ggml_build_forward_expand(g.gf, filled);
-
         ggml_tensor * book = pimpl->build_book(ctx0, pimpl->groups[ig], key_il, assign);
         ggml_backend_sched_set_tensor_backend(g.sched, book, pimpl->backend(il));
-        ggml_build_forward_expand(g.gf, book);
+        auto * overlap = llama_moe_overlap::current;
+        if (share && overlap && &overlap->graph == &g && overlap->layer == il && overlap->defer_fills) {
+            overlap->fills = filled;
+            overlap->book = book;
+        } else {
+            ggml_build_forward_expand(g.gf, filled);
+            ggml_build_forward_expand(g.gf, book);
+        }
 
         auto plane = [&](ggml_tensor * lookup, int k) {
             return ggml_view_2d(ctx0, lookup, selected_experts->ne[0], selected_experts->ne[1], selected_experts->ne[0]*sizeof(int32_t), k*lookup->nb[1]);
@@ -3232,6 +3252,11 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const 
             g.cb(ticket, "ffn_moe_host_call", lookup.il);
             ggml_build_forward_expand(g.gf, ticket);
         }
+    }
+
+    auto * overlap = llama_moe_overlap::current;
+    if (overlap && &overlap->graph == &g && overlap->layer == lookup.il) {
+        overlap->run();
     }
 
     ggml_tensor * experts = build(cur, selected_experts, lookup.slots, true, user_data);
