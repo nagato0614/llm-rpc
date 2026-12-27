@@ -1,6 +1,6 @@
 # Nano 実機ベースライン
 
-2026-12-27開始。基準ソースは main e5aa99109、比較起点 nano-rpc-base。実機の再測定は進行中。過去の最速を暫定の研究用として配備した。現行の採用判定は A を維持。
+2026-12-27開始。基準ソースは main e5aa99109、比較起点 nano-rpc-base。実機の再測定は進行中。今回の8K最高中央値を暫定の研究用として配備した。現行の採用判定は A を維持。
 
 ## 実装と実測履歴
 
@@ -29,9 +29,11 @@ B～Dは NANO_BALANCE_FIXED=1、NANO_SHORTCUT=shared、GGML_CPU_NANO_FUSE=1。�
 
 Bは40.409、40.663、41.106 tok/s。中央値40.663、24.59 ms/token。A比+24.75%、差8.069 tok/sは両系列の観測幅を超えた。BのPrefill中央値は81.859 tok/s。AとBは各対応回の生成テキストSHA-256がすべて一致した。両構成とも履歴の異なる3回の出力は異なる。Teacher Forcingの判定は保留。Bの2回目のDecode中はSMクロック中央値1605 MHz、最大85℃、GPU使用率平均95.9%、GPU受信平均11,336 MB/s。取得を途中で始めたため先行分は欠測。perf_event_paranoid=4でIPC、L3ミスは取得不可。GPUメモリ利用率は帯域の直接測定値ではない。
 
+Cは41.339、41.724、41.358 tok/s。中央値41.358、過去比+0.20%。Prefill中央値128.604 tok/s。Dは41.256、41.832、41.430 tok/s。中央値41.430。DとCの中央値差0.072 tok/sは観測範囲0.575 tok/sより小さいため、長文版の速度優位は未確定。C・DはAとの生成テキスト一致が各0/3。C・Dの8K試験ではVRAMが約15,700 MiBの表示値に達した。温度・クロックはJSONに記録。実行順はA、B、C、Dで各3回連続。交互測定による再確認が必要。
+
 ## 起動・復旧
 
-Macの start-codex-nano.sh は既定 stable、明示 --profile fastest または --profile legacy、--list-profiles、--status、--list-models、--check、--fans、-C を受け付ける。Codex自身の --profile は -C の後に置く。fastest は暫定Cで過去の品質閾値外。stable と legacy は A。Linuxは systemd-run で nano-fast.service を作成。MacセッションごとにSSHで共有ロックを保持し、別のSSHトンネルを127.0.0.1へ張る。切替時は排他ロック、接続、スロット、測定ジョブを確認する。終了後に再実行する。
+Macの start-codex-nano.sh は既定 stable、明示 --profile fastest または --profile legacy、--list-profiles、--status、--list-models、--check、--fans、-C を受け付ける。Codex自身の --profile は -C の後に置く。fastest は暫定D。過去の常用条件対照では6656 MiB・ubatch 16が品質閾値外。stable と legacy は A。Linuxは systemd-run で nano-fast.service を作成。MacセッションごとにSSHで共有ロックを保持し、別のSSHトンネルを127.0.0.1へ張る。切替時は排他ロック、接続、スロット、測定ジョブを確認する。終了後に再実行する。
 
 Linuxの ~/project/llm に nano-profiles.py、nano-profiles.json、start-nano-fast.sh を配備する。python3 nano-profiles.py install C は保存済み実測ライブラリをハッシュ照合して nano-mac-rpc/profiles/C に配置する。B、Dも同様。起動時に試験ディレクトリは不要。既存の fast-runtime、linux-baseline.sh、モデルを使用する。既存配備を上書きせず、新しいハッシュは再測定後に登録する。旧スクリプトは start-nano-fast.legacy-27.sh に退避。停止後に旧ファイルを復元できる。
 

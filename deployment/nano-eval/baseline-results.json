@@ -333,6 +333,194 @@
         true,
         true
       ]
+    },
+    "C": {
+      "runs": [
+        {
+          "decode": 41.339048978812336,
+          "prefill": 129.2422115159859,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "f564605810b0be796f5b51cec79eaf36c70a6cfecbd8c7c23a21b0cbc395f966",
+          "prefill_s": 63.384864,
+          "decode_s": 24.746578000000003,
+          "ttft": 63.41798354801722,
+          "e2e": 88.16534613503609,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 41.72432141284833,
+          "prefill": 128.54019821676835,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "cd1e2f95e4d64113dcb9dab6d05bc89e5b67808302d4b6df656460e573ce0ab7",
+          "prefill_s": 63.731036,
+          "decode_s": 24.518074000000002,
+          "ttft": 63.73459487198852,
+          "e2e": 88.25340447295457,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 41.35784224129912,
+          "prefill": 128.60427330084704,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "5621cf6bf5a333b2f3924727afc7a5f35e86ee16b03b0c5e88dfaef6e8cb2c47",
+          "prefill_s": 63.699283,
+          "decode_s": 24.735332999999997,
+          "ttft": 63.703087391972076,
+          "e2e": 88.43912233499577,
+          "generated": 1024,
+          "input": 8192
+        }
+      ],
+      "median": 41.35784224129912,
+      "minimum": 41.339048978812336,
+      "maximum": 41.72432141284833,
+      "ms_token": 24.179211143695014,
+      "gap_ms": -0.8207888563049863,
+      "mad": 0.01879326248678126,
+      "observed_range_pct": 0.9315583530401681,
+      "provisional": false,
+      "hardware": [
+        {
+          "gpu_samples": 12,
+          "sm_mhz": 1575,
+          "gpu_pct": 96,
+          "memory_busy_pct": 74.08333333333333,
+          "temperature_max_c": 87,
+          "samples": 24,
+          "vram_max_mib": 15711,
+          "rx_mb_s": 9712.666666666666,
+          "tx_mb_s": 1238.9583333333333,
+          "rss_peak_kib": 50701556,
+          "swap_kib": 0
+        },
+        {
+          "gpu_samples": 12,
+          "sm_mhz": 1567.5,
+          "gpu_pct": 95.75,
+          "memory_busy_pct": 74.08333333333333,
+          "temperature_max_c": 88,
+          "samples": 22,
+          "vram_max_mib": 15716,
+          "rx_mb_s": 8519.09090909091,
+          "tx_mb_s": 1086.590909090909,
+          "rss_peak_kib": 50702336,
+          "swap_kib": 0
+        },
+        {
+          "gpu_samples": 13,
+          "sm_mhz": 1560,
+          "gpu_pct": 92.23076923076923,
+          "memory_busy_pct": 69.15384615384616,
+          "temperature_max_c": 88,
+          "samples": 24,
+          "vram_max_mib": 15722,
+          "rx_mb_s": 9278,
+          "tx_mb_s": 1223.1666666666667,
+          "rss_peak_kib": 50703072,
+          "swap_kib": 0
+        }
+      ],
+      "same_text_as_A": [
+        false,
+        false,
+        false
+      ]
+    },
+    "D": {
+      "runs": [
+        {
+          "decode": 41.25645297504396,
+          "prefill": 129.07353484088134,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "f564605810b0be796f5b51cec79eaf36c70a6cfecbd8c7c23a21b0cbc395f966",
+          "prefill_s": 63.467697,
+          "decode_s": 24.796121,
+          "ttft": 63.50067136302823,
+          "e2e": 88.29767491703387,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 41.831706994531295,
+          "prefill": 129.7365973321265,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "cd1e2f95e4d64113dcb9dab6d05bc89e5b67808302d4b6df656460e573ce0ab7",
+          "prefill_s": 63.143324,
+          "decode_s": 24.455133999999997,
+          "ttft": 63.146635688026436,
+          "e2e": 87.60251780902036,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 41.429649316850195,
+          "prefill": 129.15458956162894,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "5621cf6bf5a333b2f3924727afc7a5f35e86ee16b03b0c5e88dfaef6e8cb2c47",
+          "prefill_s": 63.427866,
+          "decode_s": 24.692460999999998,
+          "ttft": 63.433447505987715,
+          "e2e": 88.12667743995553,
+          "generated": 1024,
+          "input": 8192
+        }
+      ],
+      "median": 41.429649316850195,
+      "minimum": 41.25645297504396,
+      "maximum": 41.831706994531295,
+      "ms_token": 24.137303030303027,
+      "gap_ms": -0.8626969696969731,
+      "mad": 0.1731963418062321,
+      "observed_range_pct": 1.3885080587765573,
+      "provisional": false,
+      "hardware": [
+        {
+          "gpu_samples": 12,
+          "sm_mhz": 1575,
+          "gpu_pct": 95.66666666666667,
+          "memory_busy_pct": 73.66666666666667,
+          "temperature_max_c": 88,
+          "samples": 24,
+          "vram_max_mib": 15713,
+          "rx_mb_s": 9083.75,
+          "tx_mb_s": 1201.4583333333333,
+          "rss_peak_kib": 50701052,
+          "swap_kib": 0
+        },
+        {
+          "gpu_samples": 12,
+          "sm_mhz": 1560,
+          "gpu_pct": 95.83333333333333,
+          "memory_busy_pct": 74.75,
+          "temperature_max_c": 89,
+          "samples": 24,
+          "vram_max_mib": 15718,
+          "rx_mb_s": 9166.125,
+          "tx_mb_s": 1122.875,
+          "rss_peak_kib": 50701836,
+          "swap_kib": 0
+        },
+        {
+          "gpu_samples": 12,
+          "sm_mhz": 1552.5,
+          "gpu_pct": 94.91666666666667,
+          "memory_busy_pct": 72.41666666666667,
+          "temperature_max_c": 89,
+          "samples": 24,
+          "vram_max_mib": 15715,
+          "rx_mb_s": 9090,
+          "tx_mb_s": 1197.5,
+          "rss_peak_kib": 50702580,
+          "swap_kib": 0
+        }
+      ],
+      "same_text_as_A": [
+        false,
+        false,
+        false
+      ]
     }
   },
   "requests": {},
