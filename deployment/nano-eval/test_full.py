@@ -8,6 +8,8 @@ import history
 import policy
 import stages
 import reporting
+import lighthouse
+from unittest.mock import patch
 
 
 class FullEvaluation(unittest.TestCase):
@@ -57,6 +59,16 @@ class FullEvaluation(unittest.TestCase):
         self.assertEqual(store.inspect("sample",[1])[0],"rerun")
         store.force = True
         self.assertEqual(store.inspect("sample",[1])[0],"new")
+
+    def test_empty_codex_home(self):
+        folder = self.root/"trial"
+        with patch.object(lighthouse,"ST",self.root), patch.object(lighthouse.subprocess,"run"):
+            for name in ("REQUIREMENTS.md","index.html"):
+                (self.root/name).write_text("fixture")
+            lighthouse.isolate(folder)
+        self.assertTrue((folder/"home/codex").is_dir())
+        self.assertFalse(list((folder/"home/codex").iterdir()))
+        self.assertFalse((folder/"work/index.js").exists())
 
     def test_report(self):
         summary = dict(stages={},commit="test",id="test",start=0,end=1,complete=False,decision="FAIL",path="test")

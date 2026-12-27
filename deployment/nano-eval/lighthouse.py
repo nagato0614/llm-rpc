@@ -67,14 +67,14 @@ def check_input(text, marker):
 
 def isolate(folder):
     folder.mkdir(exist_ok=True)
-    (folder/"home").mkdir()
+    (folder/"home"/"codex").mkdir(parents=True)
     (folder/"work").mkdir()
     for name in ("index.html","REQUIREMENTS.md"):
         shutil.copyfile(ST/name,folder/"work"/name)
     marker = uuid.uuid4().hex
     (folder/"canary").write_text(marker)
-    data.require(not list((folder/"home").iterdir()),"nonempty home")
-    probe = ["sh","-ec",'test "$PWD" = /work && test ! -e /home/codex && test ! -e /canary && test ! -e /work/AGENTS.md && test ! -e /work/index.js && test ! -e "$1" && test ! -e "$2" && test ! -e "$3" && /codex --version',
+    data.require(not list((folder/"home"/"codex").iterdir()),"nonempty home")
+    probe = ["sh","-ec",'test "$PWD" = /work && test -d "$CODEX_HOME" && test -z "$(ls -A "$CODEX_HOME")" && test ! -e /canary && test ! -e /work/AGENTS.md && test ! -e /work/index.js && test ! -e "$1" && test ! -e "$2" && test ! -e "$3" && /codex --version',
              "probe",str(ST),str(Path.home()/".codex"),str(folder/"canary")]
     subprocess.run(sandbox(folder)+probe,env=clean_env(),check=True,timeout=20,capture_output=True)
     try:
