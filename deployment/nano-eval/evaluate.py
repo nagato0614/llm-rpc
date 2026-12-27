@@ -42,6 +42,7 @@ def options(argv):
     parser.add_argument("--change",choices=policy.CHANGE)
     parser.add_argument("--resume",action="store_true")
     parser.add_argument("--status",action="store_true")
+    parser.add_argument("--explain",action="store_true",help="show planned cases, limits and gates in Japanese without running")
     parser.add_argument("--dry-run",action="store_true")
     parser.add_argument("--mock",action="store_true",help="synthetic fixtures and local HTTP server")
     parser.add_argument("--foreground",action="store_true",help="run in this terminal")
@@ -82,7 +83,7 @@ def options(argv):
         data.require(name not in environment.PROFILE["config"] and set(spec)=={"cache","ubatch","base"}
                      and spec["base"] in "ABCD" and spec["cache"]>0 and spec["ubatch"]>0,"profile override")
     data.require(cfg["reference"]=="A" and cfg["selected"] in (environment.PROFILE["config"].keys() | cfg["profile_overrides"].keys()),"profile")
-    data.require(cfg["mode"]!="candidate" or cfg["selected"]!="A" or cfg["build"] or args.mock or args.status or args.dry_run,
+    data.require(cfg["mode"]!="candidate" or cfg["selected"]!="A" or cfg["build"] or args.mock or args.status or args.dry_run or args.explain,
                  "candidate requires a distinct profile or build")
     cfg["mock"] = args.mock
     if args.mock:
@@ -359,10 +360,64 @@ class Session:
 def interrupted(*_):
     raise InterruptedError("signal")
 
+def explain(cfg, stages):
+    mode = cfg["mode"]
+    target = "workload" if cfg["target"]=="work" else cfg["target"]
+    print(f"評価計画  {mode} / {target} / {cfg['profile']} → {cfg['selected']}（対照 A）")
+    print("計画のみ。サーバー起動・測定・状態変更なし。実行状況は --status で確認。")
+    print("実行時は環境確認、必要なビルド、入力準備、試験、集計、専用サーバー停止の順。")
+    if cfg["mock"]:
+        print("モックは合成データで制御を検証。実機の性能・品質の証拠には使えません。")
+    if mode=="candidate" and cfg["selected"]=="A" and not cfg["build"]:
+        print("候補が未指定です。実行には別のプロファイルか候補ビルドが必要です。")
+    if mode=="quick" and not cfg["mock"]:
+        print("L0・L1 は省略。256入力の確認を行い、L4は実施しません。")
+    else:
+        print("L0 演算単体の入出力を照合。未捕捉の演算があれば判定保留。")
+        if cfg["mock"]:
+            print("L1 合成の層再生結果で判定を検証。")
+        elif cfg["layer_adapter"]:
+            print("L1 指定した層再生アダプタを検査。合格は実行結果次第です。")
+        else:
+            print("L1 KV復元前後の代表層を照合。層単独の再生とMoEキャッシュ復元が未実装のため判定保留。")
+    if mode=="baseline":
+        print("baseline は250Kまで。性能目標未達や品質違反でも必要な測定を続け、500KとL4は保留。")
+    if mode=="candidate":
+        print("候補は指標別に劣化・測定ノイズ・短縮試験の校正を判定。品質違反時は正式評価を停止。")
+        if cfg["change"]=="long":
+            print("長文専用の変更は8Kだけで打ち切りません。")
+    if stages[4]:
+        if not cfg["mock"] and not cfg["layer_adapter"]:
+            print("L4 移行不可。組み込みL1では合格できません。以下のL4は条件付きの計画です。")
+        else:
+            print("L4 はL0・L1・品質などの条件を満たした場合のみ実行。")
+        if mode=="candidate":
+            print("校正設定のない指標は正式評価に進めません。")
+            if any(c["metric"]=="decode" for c in stages[4]):
+                print(f"Decode 移行条件は500K復元後の2048生成、{cfg['repeats']}回中央値 {cfg['goals']['decode']} tok/s以上。")
+    q = cfg["quality"]
+    print(f"L3 品質は自己再現性を先に確認。平均KL≤{q['kl']}、P99≤{q['p99']}、Top1≥{q['top1']:.1%}、NLL差≤{q['nll']}。")
+    labels = {"cold":"新規入力","warm":"履歴再利用","restore":"KV復元","quality":"固定列比較",
+              "function":"機能検査","tool":"ツール呼出し","work":"固定ワークロード"}
+    for level in (2,3,4):
+        for case in stages[level]:
+            name = case["metric"] or case["kind"]
+            detail = f"{case['n']}入力 / {case['count']}生成" if case["n"] else f"{case['count']}生成"
+            if case["extra"]:
+                detail += f" / 追加{case['extra']}"
+            if case["target"] is not None:
+                unit = "tok/s以上" if name in ("decode","prefill") else "秒以内"
+                detail += f" / 目標 {case['target']} {unit}"
+            print(f"  L{level} {name} {labels[case['mode']]} {detail}")
+    print(f"性能比較は各{cfg['repeats']}回の中央値。出力は JSON・CSV・Markdown。")
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args,cfg = options(argv)
     root = Path(cfg["root"]).expanduser().resolve()
+    if args.explain:
+        explain(cfg,policy.stages(cfg))
+        return 0
     if args.status:
         status(root)
         return 0

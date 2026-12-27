@@ -1,5 +1,7 @@
 """Offline gate and recovery tests. Network tests bind only a private loopback port."""
 import copy
+import io
+from contextlib import redirect_stdout
 import fcntl
 import json
 from pathlib import Path
@@ -42,6 +44,14 @@ class Evaluation(unittest.TestCase):
             return modify(row,result) if modify else result
         session.measure = measure
         return session,session.pipeline()
+
+    def test_explain_is_read_only(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(evaluate.main(["--explain","--mode","candidate","--target","decode","--profile","fastest"]),0)
+        self.assertIn("L4 移行不可",out.getvalue())
+        self.assertIn("500000入力 / 32768生成",out.getvalue())
+        self.assertNotIn("L4 e2e",out.getvalue())
 
     def test_all_stages_and_reports(self):
         session,code = self.exercise()

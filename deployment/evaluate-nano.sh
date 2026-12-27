@@ -10,7 +10,7 @@ if [[ ! -f "$here/nano-eval/evaluate.py" ]]; then
 fi
 local_run=no
 for arg in "$@"; do
-    case "$arg" in --dry-run|--help|-h) local_run=yes ;; esac
+    case "$arg" in --explain|--dry-run|--help|-h) local_run=yes ;; esac
 done
 if [[ $(uname -s) == Darwin && $local_run == no ]]; then
     remote='cd ~/project/llm/nano-mac-rpc/src-cache/deployment && exec bash evaluate-nano.sh'

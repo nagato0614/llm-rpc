@@ -1,11 +1,12 @@
 # Nano 単一コマンド評価
 
-2026-12-27。新しい入口は evaluate-nano.sh。Macの ~/project/llm またはLinuxの同じディレクトリで実行する。Macの --help と --dry-run はローカル。その他は既存のLinuxホストと鍵でSSH接続し、Linux側の nano-mac-rpc/src-cache/deployment を使用する。--config のパスは実行側で解決する。Linuxの実測は systemd --user の nano-evaluate に投入し、端末切断後も継続する。--foreground は同期実行。ユーザーのsystemdがログアウト後も稼働する設定を前提とする。
+2026-12-27。新しい入口は evaluate-nano.sh。Macの ~/project/llm またはLinuxの同じディレクトリで実行する。Macの --help、--explain、--dry-run はローカル。その他は既存のLinuxホストと鍵でSSH接続し、Linux側の nano-mac-rpc/src-cache/deployment を使用する。--config のパスは実行側で解決する。Linuxの実測は systemd --user の nano-evaluate に投入し、端末切断後も継続する。--foreground は同期実行。ユーザーのsystemdがログアウト後も稼働する設定を前提とする。
 
 ## 起動例
 
 ```sh
 ./evaluate-nano.sh --help
+./evaluate-nano.sh --explain --mode candidate --profile fastest --target decode
 ./evaluate-nano.sh --dry-run
 ./evaluate-nano.sh --mock
 ./evaluate-nano.sh --status
@@ -14,6 +15,8 @@
 ./evaluate-nano.sh --mode candidate --profile fastest --target decode --change long --config ~/nano-candidate.json
 ./evaluate-nano.sh --mode full --profile B --target e2e
 ```
+
+--explain は選択した条件の試験一覧、制約、移行条件を日本語で表示する。実行状態は変更しない。Macではローカルの設定を参照する。
 
 引数なしは evaluation.json の quick、stable、all。実モデルを使用する。今回の検証は --mock と --dry-run のみ。実測を始める前に必ず dry-run で対象を確認する。試験用設定を変更した場合は --status、--resume にも同じ --config を付ける。合成試験の状態は --mock --status で確認する。
 
