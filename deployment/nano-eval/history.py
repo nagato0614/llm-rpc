@@ -129,6 +129,7 @@ def aggregate(session, timings):
         data.require(timing["end"]>previous and timing["end"]<=session["end"]+3,"timing order")
         previous = timing["end"]
         sample = dict(row,**timing)
+        sample["codex_end"] = row["end"]
         sample.update(new=row["input"]-row["cached"],prefill_tps=timing["prefill_tokens"]/timing["prefill"],
                       decode_tps=row["generated"]/timing["decode"],server_s=timing["prefill"]+timing["decode"])
         samples.append(sample)
@@ -156,7 +157,8 @@ def aggregate(session, timings):
 
 def window(record,start,end):
     data.require(record["start"]<=start<end<=record["end"],"outside session")
-    rows = [r for r in record["requests"] if start<=r["end"]<=end]
+    rows = [dict(r,end=r.get("codex_end",r["end"])) for r in record["requests"]
+            if start<=r.get("codex_end",r["end"])<=end]
     data.require(rows,"empty period")
     commands = [c for c in record["commands"] if start<=c["start"] and c["end"]<=end]
     previous = start
@@ -166,7 +168,9 @@ def window(record,start,end):
         previous = max(previous,command["end"])
     source = dict(id=record["id"],sha256=record["source"],start=start,end=end,
                   rows=rows,commands=commands,tool_s=duration)
-    timings = [{k:r[k] for k in ("task","end","prefill","decode","prefill_tokens","decode_tokens")} for r in rows]
+    selected = {r["task"] for r in rows}
+    timings = [{k:r[k] for k in ("task","end","prefill","decode","prefill_tokens","decode_tokens")}
+               for r in record["requests"] if r["task"] in selected]
     return aggregate(source,timings)
 
 

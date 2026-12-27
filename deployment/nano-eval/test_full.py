@@ -71,6 +71,11 @@ class FullEvaluation(unittest.TestCase):
         self.assertEqual(record["summary"]["decode_tps"],2)
         self.assertEqual(history.window(record,1,5)["summary"]["generated"],2)
         self.assertRaises(ValueError,history.window,record,5,9)
+        timing[0]["end"] = 10.007
+        source["rows"][0]["end"] = 10
+        result = history.aggregate(source,timing)
+        self.assertEqual(history.window(result,0,10)["summary"]["requests"],1)
+        timing[0]["end"] = source["rows"][0]["end"] = 4
         for field,value in (("end",10),("decode_tokens",3),("prefill_tokens",11),("decode",0)):
             invalid = copy.deepcopy(timing)
             invalid[0][field] = value
