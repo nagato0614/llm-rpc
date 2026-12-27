@@ -247,18 +247,7 @@ def prepare(cfg,root,stages,identity):
             tokenize_ids = lambda s,b:client.fetch("/tokenize",dict(content=s,add_special=b,
                        parse_special=False))["tokens"]
             if cfg.get("exhaustive"):
-                data.build(path,archive,tokenize_ids,cfg["sha256"],lengths,["archive"],False)
-                manifest = lab.load(path/"manifest.json")
-                answers = lab.load(path/"answers.json")
-                for c in stages[3]:
-                    if c["mode"]=="function":
-                        name = f'{c["kind"]}-{c["n"]}'
-                        case,answers[name] = data.fixture(c["kind"],c["n"],tokenize_ids)
-                        data.write(path/(name+".json"),case)
-                        manifest["files"][name] = data.digest(case)
-                manifest["answers"] = data.digest(answers)
-                data.write(path/"answers.json",answers)
-                (path/"manifest.json").write_bytes(data.encode(manifest))
+                build_full_inputs(path,archive,tokenize_ids,cfg["sha256"],lengths,stages[3])
             else:
                 data.build(path,archive,tokenize_ids,cfg["sha256"],lengths,kinds,work,cfg["smoke"])
             fixed = data.archive(archive,20000)[0][17623:17623+max(cfg["quality_counts"])]
@@ -313,3 +302,18 @@ def capture(model,root,archive):
     model["layer_ids_sha256"] = data.file_hash(dest/"ids")
     model["capture_index_sha256"] = hashes.pop("index")
     model["capture_files"] = hashes
+
+
+def build_full_inputs(path,archive,tokenize_ids,model_hash,lengths,quality):
+    data.build(path,archive,tokenize_ids,model_hash,lengths,["archive"],False)
+    manifest = lab.load(path/"manifest.json")
+    answers = lab.load(path/"answers.json")
+    for c in quality:
+        if c["mode"]=="function":
+            name = f'{c["kind"]}-{c["n"]}'
+            case,answers[name] = data.fixture(c["kind"],c["n"],tokenize_ids)
+            data.write(path/(name+".json"),case)
+            manifest["files"][name] = data.digest(case)
+    manifest["answers"] = data.digest(answers)
+    (path/"answers.json").write_bytes(data.encode(answers))
+    (path/"manifest.json").write_bytes(data.encode(manifest))

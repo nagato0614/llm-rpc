@@ -79,8 +79,12 @@ def reusable(root,source,model):
         old = prior["source"]
         if old["profiles"]!=source["profiles"] or old["status"] or source["status"]:
             continue
-        names = ("client.py","environment.py","data.py","policy.py","sampler.cpp","probe.cpp","layer_build.py")
+        names = ("client.py","data.py","policy.py","sampler.cpp","probe.cpp","layer_build.py")
         if any(old["code"][n]!=source["code"][n] for n in names):
+            continue
+        previous_setup = subprocess.check_output(["git","show",old["commit"]+":deployment/nano-eval/environment.py"])
+        setup = Path(__file__).with_name("environment.py").read_bytes()
+        if previous_setup.split(b"def prepare(",1)[0]!=setup.split(b"def prepare(",1)[0]:
             continue
         # Only the handling of the already-completed turn may have changed.
         code = subprocess.check_output(["git","show",old["commit"]+":deployment/nano-eval/lighthouse.py"])

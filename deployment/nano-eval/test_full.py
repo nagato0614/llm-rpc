@@ -10,6 +10,9 @@ import stages
 import reporting
 import lighthouse
 import replay
+import environment
+import data
+import lab
 from unittest.mock import patch
 
 
@@ -60,6 +63,17 @@ class FullEvaluation(unittest.TestCase):
         self.assertEqual(store.inspect("sample",[1])[0],"rerun")
         store.force = True
         self.assertEqual(store.inspect("sample",[1])[0],"new")
+
+    def test_full_input_answers(self):
+        path = self.root/"input"
+        with patch.object(data,"archive",return_value=([1]*256,{})), \
+             patch.object(data,"fixture",return_value=({"prompt":[2]*8192},"answer")):
+            environment.build_full_inputs(path,self.root,None,"model",[256],[policy.case("function",8192,512,kind="game")])
+        answers = lab.load(path/"answers.json")
+        manifest = lab.load(path/"manifest.json")
+        self.assertEqual(answers["game-8192"],"answer")
+        self.assertEqual(manifest["answers"],data.digest(answers))
+        self.assertEqual(set(manifest["files"]),{"archive-256","game-8192"})
 
     def test_replay_hook(self):
         case = dict(prompt=[1]*512,fixed=[2]*128,prefix=0)
