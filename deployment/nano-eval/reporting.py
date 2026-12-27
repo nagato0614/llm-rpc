@@ -53,7 +53,7 @@ def render(summary):
             current["prefill_tps"] = (current["input"]-current["cached"])/current["prefill"]
             current["decode_tps"] = current["generated"]/current["decode"]
         current.update(new=current["input"]-current["cached"],reuse=current["cached"]/current["input"],
-                       requests=len(rows),elapsed=versions[-1]["elapsed"] if versions else None)
+                       requests=len(rows),elapsed=versions[-1]["elapsed"] if versions else agent.get("elapsed"))
     if current.get("elapsed"):
         current["efficiency"] = current["generated"]/current["elapsed"]
     for key,label,fmt in (("requests","推論件数",",d"),("input","累計入力",",d"),("new","新規入力",",d"),
@@ -64,6 +64,12 @@ def render(summary):
                           ("tools","ツール",",d"),("tool_s","ツール秒",".2f"),("failed","コマンド失敗",",d")):
         lines.append(f"|{label}|{cell(key,current.get(key),fmt)}|")
     first = next((v for v in versions if v["passed"]==32),None)
+    if agent.get("limit"):
+        lines.append(f"|打ち切り|N/A|{agent['limit']}（提出未完了）|")
+        if agent.get("scope"):
+            lines.append("今回の経過は準備・復旧を含む工程時間。")
+        if "partial_st" in agent:
+            lines.append(f"|中間版ST|N/A|{agent['partial_st']}/32（参考）|")
     lines.extend([f"|Reasoning・回答・Tool Call|N/A|N/A|",
                   f"|Unknown|{cell('unknown',current.get('generated'),',d')}|",
                   f"|TTFT・E2E|N/A|{sum(r['e2e'] for r in rows):.2f}秒（E2E計）|" if rows else "|TTFT・E2E|N/A|N/A|",
@@ -87,6 +93,10 @@ def render(summary):
         overhead = history["elapsed"]-history["prefill"]-history["decode"]+history["new"]/250
         lines.append(" / ".join(f"Decode {speed} → {overhead+count/speed:,.0f}秒" for speed in (50,60,80)))
         lines.append(f"生成20%減・Decode 50 → {overhead+count*.8/50:,.0f}秒。優先順は長い編集応答の削減、Decode、Prefill。")
+    if rows:
+        big = sorted((r["generated"] for r in rows),reverse=True)[:3]
+        lines.append(f"今回の生成上位3件は{sum(big):,}（{sum(big)/current['generated']:.1%}）。")
+        lines.append(f"今回の最大入力 {max(r['input'] for r in rows):,}、KV再利用0の要求 {sum(r['cached']==0 for r in rows)}件。")
     if history:
         lines.append(f"前回はテスト関連コマンド {history['test']}件、失敗 {history['test_failed']}件（操作名による推定）。")
     lines.extend(["時刻照合はツール終了から開始へ修正し再検査。過去のTTFT・リクエストE2Eは取得不能。",

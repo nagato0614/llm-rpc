@@ -218,6 +218,8 @@ class Run:
         result,info,_ = self.store.get("lighthouse",dependencies,lambda path:lighthouse.develop(path,model))
         row.update(info)
         self.summary["agent"] = result
+        if result.get("limit"):
+            row["reason"] = "打ち切り "+result["limit"]
         return int(not result["passed"])
 
     def recovery(self,row):

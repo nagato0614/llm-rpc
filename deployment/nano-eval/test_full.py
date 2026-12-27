@@ -92,6 +92,8 @@ class FullEvaluation(unittest.TestCase):
     def test_report(self):
         summary = dict(stages={},commit="test",id="test",start=0,end=1,complete=False,decision="FAIL",path="test")
         self.assertIn("Nano",reporting.render(summary))
+        agent = dict(requests=[dict(input=10,cached=0,generated=20,e2e=2)],limit="200000",partial_st=32)
+        self.assertIn("32/32（参考）",reporting.render(dict(summary,agent=agent)))
         self.assertRaises(ValueError,reporting.render,dict(summary,path="Bearer secret"))
 
     def test_alignment(self):

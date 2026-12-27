@@ -218,11 +218,23 @@ def develop(folder,model):
                     except subprocess.TimeoutExpired:
                         os.killpg(proc.pid,signal.SIGKILL)
                         proc.wait()
-                        break
+                        code = 124
                 if server.error or code!=0:
                     candidate = folder/"work/index.js"
                     if candidate.is_file() and not candidate.is_symlink():
                         shutil.copyfile(candidate,sub/"interrupted-index.js")
+                generated = sum(r["generated"] for r in server.rows)
+                if generated==LIMIT or code==124:
+                    status = "200000" if generated==LIMIT else "10800s"
+                    result = dict(versions=versions,requests=server.rows,passed=False,limit=status,
+                                  elapsed=time.monotonic()-started,submitted=False)
+                    if (sub/"interrupted-index.js").exists():
+                        interrupted = folder/"interrupted"
+                        interrupted.mkdir()
+                        grade_result = grade(interrupted,sub/"interrupted-index.js")
+                        evaluate.replace(interrupted/"grade.json",grade_result)
+                        result["partial_st"] = grade_result["passed"]
+                    return result
                 data.require(not server.error and code==0 and server.rows,server.error or f"Codex exit {code}")
                 events = [json.loads(line) for line in (sub/"events.jsonl").read_text().splitlines()]
                 ids = [e["thread_id"] for e in events if e["type"]=="thread.started"]
