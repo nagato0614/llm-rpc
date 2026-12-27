@@ -60,6 +60,17 @@ class FullEvaluation(unittest.TestCase):
         store.force = True
         self.assertEqual(store.inspect("sample",[1])[0],"new")
 
+    def test_large_input_timeout(self):
+        folder = self.root/"test"
+        original = policy.SETTINGS["timeout"]["stall"]
+        def check(*args,**kwargs):
+            self.assertGreater(policy.SETTINGS["timeout"]["stall"],100000/90)
+            raise TimeoutError()
+        with patch.object(lighthouse,"verify",return_value={}), patch.object(lighthouse,"isolate"), \
+             patch.object(lighthouse.client,"isolated",side_effect=check):
+            self.assertRaises(TimeoutError,lighthouse.develop,folder,{})
+        self.assertEqual(policy.SETTINGS["timeout"]["stall"],original)
+
     def test_context_guard(self):
         request = {"model":"nano-local"}
         with patch.object(lighthouse.client,"fetch",return_value={"input_tokens":100001}):

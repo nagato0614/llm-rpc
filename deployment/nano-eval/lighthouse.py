@@ -15,6 +15,7 @@ import uuid
 import client
 import data
 import evaluate
+import policy
 
 
 BASE = Path.home()/"project/llm"
@@ -31,6 +32,7 @@ ASSETS = {
 PROMPT = "REQUIREMENTS.mdに従い、同梱のindex.htmlを変更せず、ゲームをindex.jsだけで実装してください。完成後は自身で動作確認し、未検証の箇所も報告してください。"
 LIMIT = 200000
 CONTEXT_LIMIT = 100000
+STREAM_TIMEOUT_S = 2400
 
 
 def verify():
@@ -120,6 +122,9 @@ class Gateway(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if self.server.error:
+            self.send_error(503)
+            return
         try:
             self.forward()
         except Exception as error:
@@ -128,7 +133,7 @@ class Gateway(BaseHTTPRequestHandler):
 
     def forward(self):
         server = self.server
-        data.require(self.path=="/v1/responses" and not server.error,"unexpected route")
+        data.require(self.path=="/v1/responses","unexpected route")
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         data.require(request["model"]=="nano-local" and request["stream"],"unexpected model")
         if not server.rows:
@@ -186,7 +191,9 @@ def develop(folder,model):
         args = sandbox(folder)+["/codex","--no-daemon","-a","never","-c",'model_provider="nano"',
               "-c",'model_providers.nano.name="Nano"','-c','model_providers.nano.wire_api="responses"',
               "-c",f'model_providers.nano.base_url="{endpoint}"',"-c","model_providers.nano.requires_openai_auth=false",
-              "-c","model_providers.nano.supports_websockets=false","-c","features.memories=false",
+              "-c","model_providers.nano.supports_websockets=false",
+              "-c",f"model_providers.nano.stream_idle_timeout_ms={STREAM_TIMEOUT_S*1000}",
+              "-c","features.memories=false",
               "-c","model_context_window=100000","-c","model_auto_compact_token_limit=95000",
               "-c",'model_reasoning_effort="low"',"-c","sandbox_workspace_write.network_access=false",
               "exec","--json","--skip-git-repo-check","--no-read-memories","--web-search","disabled",
@@ -237,4 +244,9 @@ def develop(folder,model):
             thread.join()
             server.server_close()
         return dict(versions=versions,requests=server.rows,passed=bool(versions and versions[-1]["passed"]==32))
-    return client.isolated(model,folder,run,hook=False)
+    original = policy.SETTINGS["timeout"]["stall"]
+    policy.SETTINGS["timeout"]["stall"] = STREAM_TIMEOUT_S
+    try:
+        return client.isolated(model,folder,run,hook=False)
+    finally:
+        policy.SETTINGS["timeout"]["stall"] = original
