@@ -1,0 +1,76 @@
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+
+import evaluate
+import history
+import policy
+import stages
+import reporting
+
+
+class FullEvaluation(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.addCleanup(policy.configure,policy.DEFAULT)
+
+    def test_unqualified_reference(self):
+        _, cfg = evaluate.options(["--mode","candidate","--profile","B","--change","prefill100","--dry-run"])
+        cfg.update(exhaustive=True,run_id="test")
+        policy.configure(cfg)
+        session = evaluate.Session(self.root,cfg,policy.stages(cfg),{"version":"test"})
+        def measure(row):
+            level = row["level"]
+            if level<2:
+                return dict(passed=False,mismatches=["test"])
+            if level==3:
+                return dict(passed=False)
+            case = row["case"]
+            values = [1,1,1]
+            return dict(case=case,**policy.decision(case,values),**policy.compare(case["metric"],values,values))
+        session.measure = measure
+        self.assertEqual(session.pipeline(),"QUALITY_FAILED")
+        self.assertTrue(session.state["complete"])
+        self.assertFalse(session.state["formal"])
+        self.assertFalse(session.state["adoption"])
+        self.assertTrue(all("result" in r for r in session.rows))
+        self.assertTrue(all(r["reference_only"] for r in session.rows if r["level"]==4))
+
+    def test_stage_reuse(self):
+        store = stages.Store(self.root,"one")
+        def acquire(path):
+            (path/"raw").write_text("data")
+            return {"measured":True,"passed":False}
+        _,info,path = store.get("sample",[1],acquire)
+        self.assertEqual(info["action"],"new")
+        store.run_id = "two"
+        _,info,_ = store.get("sample",[1],acquire)
+        self.assertEqual((info["action"],info["origin"]),("reuse","one"))
+        self.assertEqual(store.inspect("sample",[2])[0],"new")
+        self.assertEqual(store.inspect("L5",[1])[0],"new")
+        (path/"raw").write_text("invalid")
+        self.assertEqual(store.get("sample",[1],acquire)[1]["action"],"rerun")
+        (path/"checkpoint.json").unlink()
+        self.assertEqual(store.inspect("sample",[1])[0],"rerun")
+        store.force = True
+        self.assertEqual(store.inspect("sample",[1])[0],"new")
+
+    def test_report(self):
+        summary = dict(stages={},commit="test",id="test",start=0,end=1,complete=False,decision="FAIL",path="test")
+        self.assertIn("Nano",reporting.render(summary))
+        self.assertRaises(ValueError,reporting.render,dict(summary,path="Bearer secret"))
+
+    def test_alignment(self):
+        source = dict(id="test",sha256="hash",start=0,end=10,commands=[],tool_s=0,
+                      rows=[dict(index=0,end=4,input=10,cached=0,generated=2,reasoning=0,unknown=2,phase="test")])
+        timing = [dict(task="0",end=4,decode_tokens=2,prefill_tokens=10,prefill=1,decode=1)]
+        self.assertEqual(history.aggregate(source,timing)["summary"]["decode_tps"],2)
+        for field,value in (("end",10),("decode_tokens",3),("prefill_tokens",11),("decode",0)):
+            invalid = copy.deepcopy(timing)
+            invalid[0][field] = value
+            self.assertRaises(ValueError,history.aggregate,source,invalid)
+        self.assertRaises(ValueError,history.aggregate,source,timing+timing)
+        self.assertRaises(ValueError,history.aggregate,source,[])

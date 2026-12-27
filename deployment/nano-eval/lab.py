@@ -36,8 +36,20 @@ def physical_case(case,mock=False):
 
 def key_for(case,config,manifest,repeat,stop):
     physical = physical_case(case,config.get("mock",False))
+    if policy.SETTINGS.get("exhaustive"):
+        config = {k:v for k,v in config.items() if k not in ("capture","capture_index_sha256","capture_files","capture_error","layer_ids_sha256")}
+        inputs = ["client.py","lab.py","data.py","environment.py"]
+        if case["mode"] in ("op","layer"):
+            inputs.append("layer_build.py")
+        settings = {k:policy.SETTINGS[k] for k in ("warmup","port","timeout","prepare_missing")}
+        return digest([physical,config,manifest,repeat,stop,settings,policy.SETTINGS.get("reference_only",False),
+                       [file_hash(HERE/name) for name in inputs],file_hash(TF)])
     return digest([physical,config,manifest,repeat,stop,policy.SETTINGS,
                    [file_hash(p) for p in sorted(HERE.glob("*.py"))]+[file_hash(TF)]])
+
+def artifact_hashes(folder):
+    return {str(p.relative_to(folder)):file_hash(p) for p in folder.rglob("*")
+            if p.is_file() and p.name!="result.json"}
 
 def cached(root,key,run):
     path = root/key
@@ -48,7 +60,11 @@ def cached(root,key,run):
     folder = Path(tempfile.mkdtemp(dir=root,prefix="attempt-"))
     try:
         result = run(folder)
-        write(folder/"result.json",dict(key=key,result=result,hash=digest(result)))
+        record = dict(key=key,result=result,hash=digest(result))
+        if policy.SETTINGS.get("exhaustive"):
+            record.update(artifacts=artifact_hashes(folder),run_id=policy.SETTINGS["run_id"],
+                          reference_only=policy.SETTINGS.get("reference_only",False))
+        write(folder/"result.json",record)
         folder.rename(path)
         return result,path
     except BaseException:
@@ -324,6 +340,15 @@ class Lab:
         root = self.root
         if getattr(self,"smoke_control",None) and not (root/key).exists():
             root = self.smoke_control.parent
+        if policy.SETTINGS.get("exhaustive") and (root/key).exists():
+            try:
+                record = load(root/key/"result.json")
+                require(record["hash"]==digest(record["result"]) and record["key"]==key,"record hash")
+                require(record["artifacts"]==artifact_hashes(root/key),"artifact hash")
+                require(record["reference_only"]==policy.SETTINGS.get("reference_only",False),"reference scope")
+            except (KeyError,ValueError,OSError) as error:
+                (root/key).rename(tempfile.mkdtemp(dir=root,prefix="invalid-")+"/sample")
+                policy.SETTINGS["invalidated"] = str(error)
         result,path = cached(root,key,lambda folder:self.execute(model,c,folder,stop))
         if c["mode"] not in ("op","layer"):
             telemetry = path/"telemetry.jsonl"
@@ -368,9 +393,9 @@ class Lab:
             first = ref if index==0 else self.sample(c,1,0)[1]
             repeat = self.sample(c,index,1)[1]
             scores.append(policy.quality_pass(compare(first,repeat)["rows"]))
-            if not scores[-1]["passed"]:
+            if not scores[-1]["passed"] and not policy.SETTINGS.get("exhaustive"):
                 break
-        if len(scores)==2 and scores[-1]["passed"]:
+        if len(scores)==2 and (scores[-1]["passed"] or policy.SETTINGS.get("exhaustive")):
             scores.append(policy.quality_pass(compare(ref,first)["rows"]))
         return dict(case=c,passed=all(s["passed"] for s in scores),scores=scores,
                     inconclusive=not scores[0]["passed"],self_failure=len(scores)>1 and not scores[1]["passed"])
@@ -388,7 +413,7 @@ class Lab:
             details[index].append(result)
             samples[index].append(result[metric])
             wall[index].append(result.get("e2e",result.get("work")))
-            if index and level==4 and policy.SETTINGS["cutoff"]["impossible"] and policy.decision(c,samples[1])["impossible"]:
+            if not policy.SETTINGS.get("exhaustive") and index and level==4 and policy.SETTINGS["cutoff"]["impossible"] and policy.decision(c,samples[1])["impossible"]:
                 break
         decision = policy.decision(c,samples[1])
         row = dict(case=c,artifacts=raw,wall_s=wall,details=details,**decision)

@@ -194,11 +194,23 @@ class Session:
         path = self.lab.root/key
         self.current = dict(case=case,side=index,repeat=repeat,cache_key=key)
         self.checkpoint(self.current)
+        if self.cfg.get("exhaustive"):
+            self.current["run_id"] = self.cfg["run_id"]
+            self.current["started"] = time.time()
+            self.current["action"] = "reuse" if path.exists() else "new"
         if path.exists():
             self.reused+=1
         for attempt in range(self.cfg["retry"]+1):
             try:
                 value = self.original(case,index,repeat,stop)
+                if self.cfg.get("exhaustive"):
+                    record = lab.load(value[1]/"result.json")
+                    self.current["origin"] = record["run_id"]
+                    if self.cfg.get("invalidated"):
+                        self.current.update(action="rerun",reason=self.cfg.pop("invalidated"))
+                    self.current.update(ended=time.time(),sha256=data.file_hash(value[1]/"result.json"),
+                                        acquired=value[1].stat().st_mtime)
+                    self.state.setdefault("samples",[]).append(dict(self.current))
                 self.completed+=1
                 return value
             except (TimeoutError,ConnectionResetError,ConnectionRefusedError) as error:
@@ -217,13 +229,15 @@ class Session:
     def measure(self,row):
         c,level = row["case"],row["level"]
         if level<2:
+            if level==0 and any(m.get("capture_error") for m in self.lab.models):
+                raise ValueError("capture failed: "+str(self.state["capture_errors"]))
             results = [self.lab.sample(c,i,0)[0] for i in (0,1)]
             return dict(passed=all(r["passed"] for r in results),details=results,
                         mismatches=[item for r in results for item in r.get("mismatches",[])],
                         missing=[item for r in results for item in r.get("missing",[])])
         if level==3:
             return self.lab.quality(c)
-        stop = self.cfg["mode"]=="candidate" and c["metric"]=="decode"
+        stop = not self.cfg.get("exhaustive") and self.cfg["mode"]=="candidate" and c["metric"]=="decode"
         try:
             return self.lab.paired(c,level,stop)
         except client.SlowDecode as error:
@@ -301,7 +315,10 @@ class Session:
                     reason = stopped[metric]
                 elif candidate and metric not in eligible:
                     reason = "no calibrated improvement"
-            if reason:
+            if level==4 and cfg.get("exhaustive"):
+                row["reference_only"] = not (micro and quality)
+                policy.SETTINGS["reference_only"] = row["reference_only"]
+            if reason and not cfg.get("exhaustive"):
                 row.update(status="SKIPPED",reason=reason)
                 self.checkpoint()
                 continue
@@ -313,7 +330,20 @@ class Session:
             elif c["mode"]=="restore" and not cfg["mock"] and not policy.prepare_allowed(c["n"]) and not self.snapshot_available(c):
                 result = dict(passed=False,missing=["compatible KV"])
             else:
-                result = self.measure(row)
+                try:
+                    result = self.measure(row)
+                except Exception as error:
+                    if not cfg.get("exhaustive"):
+                        raise
+                    if "CUDA/OOM" in str(error):
+                        raise
+                    row.update(status="INVALID",reason=f"{type(error).__name__}: {error}")
+                    if level<2:
+                        micro = False
+                    if level==3:
+                        quality = False
+                    self.checkpoint()
+                    continue
             row.update(result=result,duration_s=time.monotonic()-started,status="PASSED")
             if (result.get("missing") or result.get("inconclusive")) and not result.get("mismatches"):
                 row.update(status="INCONCLUSIVE",reason="missing evidence or unstable reference")
@@ -362,13 +392,19 @@ class Session:
                             self.state["calibration_source"] = "L2 samples and configuration" if cfg["calibration"] else "L2 samples"
                     eligible = set(policy.promote(evidence,calibration))
             self.checkpoint()
+        if cfg.get("exhaustive"):
+            self.state["complete"] = all(r["status"] in ("PASSED","FAILED","CUTOFF","INCONCLUSIVE") for r in self.rows)
+            self.state["reference_only"] = not (micro and quality)
         self.state.update(eligible=sorted(eligible),quality_passed=quality if self.stages[3] else None,micro_complete=micro,
                           performance={m:all(r["status"]=="PASSED" for r in self.rows if r["level"]==4 and r["case"]["metric"]==m)
                                        for m in {c["metric"] for c in self.stages[4]}},
-                          formal=bool(self.stages[4]),adoption=False)
+                          formal=bool(self.stages[4]) and not self.state.get("reference_only"),adoption=False)
         self.state["adoption"] = bool(not cfg["mock"] and micro and quality and self.state["performance"]
                                      and all(self.state["performance"].values())
                                      and not any(r.get("result",{}).get("regression") for r in self.rows))
+        if self.state.get("complete") is False:
+            self.state["adoption"] = False
+            return "INVALID"
         if any(r["level"]==3 and r["status"]=="INCONCLUSIVE" for r in self.rows):
             return "INCONCLUSIVE"
         if not quality:
@@ -587,6 +623,9 @@ def batch(argv,profiles):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if any(arg in argv for arg in ("--full","--analyze-session","--monitor","--replay","--agent-bench","--verify-isolation","--compare")):
+        import full
+        return full.main(argv)
     if argv==["--self-test"]:
         import selftest
         return selftest.run()
@@ -607,6 +646,9 @@ def main(argv=None):
         status(root)
         return 0
     stages = policy.stages(cfg)
+    if os.getenv("NANO_FULL_ID"):
+        cfg.update(exhaustive=True,run_id=os.environ["NANO_FULL_ID"],retry=2)
+        policy.configure(cfg)
     if args.dry_run:
         notes = []
         if cfg["mode"]=="candidate" and cfg["selected"]=="A" and not cfg["build"]:
@@ -646,7 +688,7 @@ def main(argv=None):
     for sig in (signal.SIGINT,signal.SIGTERM):
         signal.signal(sig,interrupted)
     try:
-        if args.acceptance:
+        if args.acceptance and not os.getenv("NANO_FULL_ACCEPTANCE"):
             session.checkpoint(dict(phase="self-test"))
             result = subprocess.run([sys.executable,str(HERE/"evaluate.py"),"--self-test"],capture_output=True,text=True,
                                     timeout=cfg["timeout"]["probe"])
@@ -666,7 +708,19 @@ def main(argv=None):
             for key in ("baseline","candidate"):
                 if cfg["mode"]!="quick" or cfg["smoke"]:
                     session.checkpoint(dict(phase="capture",side=key))
-                    environment.capture(config[key],root,Path(cfg["archive"]).expanduser())
+                    try:
+                        environment.capture(config[key],root,Path(cfg["archive"]).expanduser())
+                    except Exception as error:
+                        if not cfg.get("exhaustive"):
+                            raise
+                        session.state.setdefault("capture_errors",{})[key] = str(error)
+                        config[key]["capture_error"] = str(error)
+                        import struct
+                        ids = data.archive(Path(cfg["archive"]).expanduser(),8192)[0]
+                        folder = Path(config[key]["capture"]).parent/"layer-input"
+                        folder.mkdir(exist_ok=True)
+                        (folder/"ids").write_bytes(struct.pack("<8193I",*ids,ids[-1]))
+                        config[key].update(capture=str(folder),layer_ids_sha256=data.file_hash(folder/"ids"))
             session.state["models"] = {key:config[key] for key in ("baseline","candidate")}
             if config.get("quality_reference"):
                 session.state["models"]["quality_reference"] = config["quality_reference"]

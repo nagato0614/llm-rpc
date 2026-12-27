@@ -224,6 +224,9 @@ def model(cfg, root, key, identity, candidate):
 
 def prepare(cfg,root,stages,identity):
     hw = preflight(cfg,root)
+    if cfg.get("exhaustive"):
+        identity = dict(profiles=identity["profiles"],hardware={k:hw[k] for k in ("gpu","driver","compiler","python","cmake","cuda")},
+                        code={k:v for k,v in identity["code"].items() if k in ("sampler.cpp","probe.cpp","layer_build.py","layer.h","layer_cache.inc","layer_context.inc")})
     models = [model(cfg,root,k,identity,i==1) for i,k in enumerate((cfg["reference"],cfg["selected"]))]
     quality_reference = model(cfg,root,"A",identity,False) if cfg["change"]=="prefill100" and cfg["mode"]=="candidate" else None
     lengths = sorted({c["n"] for level in stages.values() for c in level if c["n"]})
@@ -235,14 +238,29 @@ def prepare(cfg,root,stages,identity):
     work = any(c["mode"]=="work" for level in stages.values() for c in level)
     archive = Path(cfg["archive"]).expanduser()
     key = data.digest([cfg["sha256"],data.file_hash(archive/"prompt.u32le"),data.file_hash(archive/"prompt.json"),
-                       data.file_hash(HERE/"data.py"),lengths,kinds,work,cfg["smoke"]])
+                       data.file_hash(HERE/"data.py"),lengths,kinds,work,cfg["smoke"],cfg.get("exhaustive",False)])
     def build(path):
         if kinds==["archive"] and not work and not stages[3]:
             data.build(path,archive,None,cfg["sha256"],lengths,kinds,False)
             return
         def tokenize(control):
-            data.build(path,archive,lambda s,b:client.fetch("/tokenize",dict(content=s,add_special=b,
-                       parse_special=False))["tokens"],cfg["sha256"],lengths,kinds,work,cfg["smoke"])
+            tokenize_ids = lambda s,b:client.fetch("/tokenize",dict(content=s,add_special=b,
+                       parse_special=False))["tokens"]
+            if cfg.get("exhaustive"):
+                data.build(path,archive,tokenize_ids,cfg["sha256"],lengths,["archive"],False)
+                manifest = lab.load(path/"manifest.json")
+                answers = lab.load(path/"answers.json")
+                for c in stages[3]:
+                    if c["mode"]=="function":
+                        name = f'{c["kind"]}-{c["n"]}'
+                        case,answers[name] = data.fixture(c["kind"],c["n"],tokenize_ids)
+                        data.write(path/(name+".json"),case)
+                        manifest["files"][name] = data.digest(case)
+                manifest["answers"] = data.digest(answers)
+                data.write(path/"answers.json",answers)
+                (path/"manifest.json").write_bytes(data.encode(manifest))
+            else:
+                data.build(path,archive,tokenize_ids,cfg["sha256"],lengths,kinds,work,cfg["smoke"])
             fixed = data.archive(archive,20000)[0][17623:17623+max(cfg["quality_counts"])]
             data.write(path/"continuation.json",fixed)
             manifest = lab.load(path/"manifest.json")
@@ -287,6 +305,8 @@ def capture(model,root,archive):
             command([model["micro"],"capture",model["model"],str(raw),str(path)],
                     policy.SETTINGS["timeout"]["probe"],env=env,stdout=log,stderr=log)
         data.write(path/"hashes.json",{p.name:data.file_hash(p) for p in [path/"index",path/"ids",*path.glob("*.bin")]})
+    if policy.SETTINGS.get("exhaustive") and not dest.exists():
+        data.require(shutil.disk_usage(root).free >= 100*1024**3,"capture requires 100 GiB free")
     atomic_folder(dest,build)
     hashes = lab.load(dest/"hashes.json")
     data.require(data.file_hash(dest/"ids")==hashes.pop("ids"),"capture IDs changed")

@@ -9,7 +9,9 @@ if [[ ! -f "$here/nano-eval/evaluate.py" ]]; then
     fi
 fi
 local_run=no
+export_history=no
 for arg in "$@"; do
+    case "$arg" in --full|--resume|--analyze-session|--replay) export_history=yes ;; esac
     case "$arg" in --self-test|--explain|--dry-run|--help|-h) local_run=yes ;; esac
 done
 if [[ $(uname -s) == Darwin && $local_run == no ]]; then
@@ -18,7 +20,16 @@ if [[ $(uname -s) == Darwin && $local_run == no ]]; then
         printf -v quoted '%q' "$arg"
         remote+=" $quoted"
     done
-    exec ssh -i "$HOME/.ssh/id_ed25519_nano_linux" -o IdentitiesOnly=yes -o BatchMode=yes \
+    if [[ $export_history == yes ]]; then
+        session=$(mktemp)
+        trap 'rm -f "$session"' EXIT
+        if (cd "$here/nano-eval" && python3 -c 'import full,json;print(json.dumps(full.export_session()))') > "$session"; then
+            remote+=" --receive-history"
+            exec < "$session"
+        fi
+    fi
+    ssh -i "$HOME/.ssh/id_ed25519_nano_linux" -o IdentitiesOnly=yes -o BatchMode=yes \
         -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ConnectTimeout=10 toru@192.168.1.13 "$remote"
+    exit $?
 fi
 exec python3 "$here/nano-eval/evaluate.py" "$@"
