@@ -110,6 +110,11 @@ def options(argv):
                      and not cfg["diagnostics"],"prefill100 requires B, all, baseline or candidate")
         data.require(cfg["mode"]=="baseline" or cfg["build"] or args.mock or args.dry_run or args.explain,
                      "prefill100 candidate requires build")
+        if cfg["build"] and "relink" in cfg["build"]:
+            flags = cfg["build"]["relink"]
+            data.require(set(flags)<={"NANO_PREFILL_SHORTCUT","NANO_MOE_HOST_PROFILE"} and
+                         all(v=="1" for v in flags.values()),"prefill flags")
+        data.require(cfg["goals"]["decode"]==40 and cfg["goals"]["prefill"]==250,"fixed prefill100 goals")
         cfg["reference"] = "B"
         cfg["lengths"] = cfg["lengths"][:3]
         cfg["quality_counts"] = [1024]*3
@@ -486,7 +491,7 @@ def explain(cfg, stages):
             if any(c["metric"]=="decode" for c in stages[4]):
                 print(f"Decode 移行条件は500K復元後の2048生成、{cfg['repeats']}回中央値 {cfg['goals']['decode']} tok/s以上。")
     if not stages[3]:
-        print(f"{cfg['through']}で終了。L3の品質判定は保留。")
+        print(f"{cfg['through'] or 'L2'}で終了。L3の品質判定は保留。")
     q = cfg["quality"]
     if stages[3]:
         print(f"L3 品質は自己再現性を先に確認。平均KL≤{q['kl']}、P99≤{q['p99']}、Top1≥{q['top1']:.1%}、NLL差≤{q['nll']}。")

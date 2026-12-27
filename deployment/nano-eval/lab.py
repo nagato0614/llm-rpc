@@ -304,6 +304,10 @@ class Lab:
             shutil.copyfile(control.parent/"telemetry.jsonl",folder/"telemetry.jsonl")
         else:
             result = client.isolated(model,folder,run,hook=mode in ('work','quality') or model.get('diagnostic',False))
+        if model.get("features",{}).get("NANO_MOE_HOST_PROFILE") and mode in ("restore","cold"):
+            import analysis
+            rows = analysis.moe_host((folder/"server.log").read_text().splitlines())
+            result["host_profile"] = rows
         result["telemetry_sha256"] = file_hash(folder/"telemetry.jsonl")
         result["telemetry"] = client.summarize_telemetry(folder/"telemetry.jsonl")
         return result

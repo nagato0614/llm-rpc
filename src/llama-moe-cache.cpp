@@ -2506,10 +2506,30 @@ struct llama_moe_cache::impl {
         GGML_ASSERT(n_used > 0 && ggml_nelements(sel) % n_used == 0);
         const int64_t n_tokens = ggml_nelements(sel)/n_used;
 
+        // Observe the host path without forcing the device lookup off (unlike MCT1).
+        static const bool profile = std::getenv("NANO_MOE_HOST_PROFILE") != nullptr;
+        const int64_t start_us = profile ? ggml_time_us() : 0;
         ids.resize(ggml_nelements(sel));
         ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
         ggml_backend_synchronize(backend);
 
+        const int64_t ready_us = profile ? ggml_time_us() : 0;
+        const int32_t occupied = g.lru.n_filled;
+        const int64_t position = g.lru.clock[pil];
+        int64_t reuse_sum = 0;
+        size_t reused = 0;
+        if (profile) {
+            std::unordered_set<int32_t> selected;
+            for (int32_t e : ids) {
+                if (selected.insert(e).second) {
+                    const int64_t prev = g.lru.last_use[g.lru.make_key(pil, e)];
+                    if (prev >= 0) {
+                        reuse_sum += position - prev;
+                        ++reused;
+                    }
+                }
+            }
+        }
         if (trace != nullptr) {
             write_trace(il, n_used);
         }
@@ -2537,6 +2557,7 @@ struct llama_moe_cache::impl {
             }
         }
 
+        const int64_t planned_us = profile ? ggml_time_us() : 0;
         // upload the missing experts, consecutive experts going to consecutive slots are uploaded together
         size_t bytes = 0;
         for (size_t ip = 0; ip < l.experts.size(); ++ip) {
@@ -2586,6 +2607,18 @@ struct llama_moe_cache::impl {
         // the next copy synchronizes the backend before it changes the slot map again
         ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
 
+        if (profile) {
+            const int64_t submitted_us = ggml_time_us();
+            size_t cpu_pairs = 0;
+            for (int32_t e : ids) {
+                cpu_pairs += has_cpu && static_cast<int32_t *>(l.cpu_map->data)[e] >= 0;
+            }
+            const size_t evicted = fills.size() - (g.lru.n_filled - occupied);
+            LLAMA_LOG_INFO("NANO_MOE_HOST %d %lld %lld %zu %zu %zu %zu %zu %zu %zu %lld %zu %lld %lld %lld\n",
+                    il, (long long) position, (long long) n_tokens, ids.size(), n_hit, fills.size(), cpu.size(),
+                    evicted, cpu_pairs, reused, (long long) reuse_sum, bytes, (long long) (ready_us - start_us),
+                    (long long) (planned_us - ready_us), (long long) (submitted_us - planned_us));
+        }
         return true;
     }
 

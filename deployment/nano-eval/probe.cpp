@@ -220,11 +220,13 @@ void record(const char * model, const char * tokens, const char * folder, bool l
         std::fflush(stdout);
         std::cout << "tap sequence " << (snapshot()==reference) << std::endl;
     };
-    for (int i=0;i<length;i+=16) {
+    const int step = std::getenv("NANO_PREFILL_PROBE") ? int(cp.n_ubatch) : 16;
+    check(step>0 && step<=256 && length%step==0,"probe ubatch");
+    for (int i=0;i<length;i+=step) {
         c.layer = 0;
-        if (i==length-16) c.phase = "prefill";
-        if (layers && i==length-16) layer_pass(i,16,"prefill");
-        else decode(i,16);
+        if (i==length-step) c.phase = "prefill";
+        if (layers && i==length-step) layer_pass(i,step,"prefill");
+        else decode(i,step);
     }
     c.phase = "decode";
     c.layer = 0;

@@ -298,7 +298,7 @@ def isolated(config, folder, callback, hook=True):
     control.mkdir()
     env = dict(os.environ,LD_LIBRARY_PATH=config["libraries"])
     for name in ("LD_PRELOAD","NANO_TF_DIR","NANO_SHORTCUT","NANO_BALANCE_FIXED",
-                 "NANO_BALANCE_TIMING","GGML_CPU_NANO_FUSE","LLAMA_MOE_CACHE_TRACE"):
+                 "NANO_BALANCE_TIMING","GGML_CPU_NANO_FUSE","LLAMA_MOE_CACHE_TRACE","NANO_MOE_HOST_PROFILE","NANO_PREFILL_SHORTCUT"):
         env.pop(name,None)
     env.update(config.get("features", {}))
     if config.get("diagnostic"):
@@ -341,7 +341,8 @@ def isolated(config, folder, callback, hook=True):
                 require(Path(f"/proc/{proc.pid}/exe").resolve()==Path(config["server"]).resolve(),"unexpected executable")
                 require([x["id"] for x in fetch("/v1/models")["data"]]==["nano-local"],"model ID")
                 live = dict(x.split("=",1) for x in Path(f"/proc/{proc.pid}/environ").read_bytes().decode().split("\0") if "=" in x)
-                for name in ("NANO_SHORTCUT","NANO_BALANCE_FIXED","GGML_CPU_NANO_FUSE","LD_PRELOAD","LD_LIBRARY_PATH"):
+                for name in ("NANO_SHORTCUT","NANO_BALANCE_FIXED","GGML_CPU_NANO_FUSE","LD_PRELOAD","LD_LIBRARY_PATH",
+                             "NANO_MOE_HOST_PROFILE","NANO_PREFILL_SHORTCUT"):
                     require(live.get(name)==env.get(name),"unexpected environment: "+name)
             loaded = sorted({line.split()[-1] for line in maps if "/libllama" in line or "/libggml" in line})
             for library in config.get("expected", []):

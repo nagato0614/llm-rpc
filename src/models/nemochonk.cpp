@@ -273,7 +273,11 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
         const bool cpu_only = mode && std::strcmp(mode, "cpu") == 0;
         const bool early_shared = mode && std::strcmp(mode, "shared") == 0;
         const bool early_fill = mode && std::strcmp(mode, "fill") == 0;
-        if (shortcut && l.ffn_norm && moe_cache && !pending && n_tokens == 1 &&
+        // The shortcut reads the pre-attention stream. Keep the existing graph order
+        // for decode, and only opt in to the shared branch for multi-token batches.
+        const char * prefill = std::getenv("NANO_PREFILL_SHORTCUT");
+        const bool early_prefill = n_tokens > 1 && early_shared && prefill && std::strcmp(prefill, "1") == 0;
+        if (shortcut && l.ffn_norm && moe_cache && !pending && (n_tokens == 1 || early_prefill) &&
                 (cpu_only || early_fill || early_shared)) {
             llama_moe_overlap overlap{*this, il, cpu_only, [&] {
                 attention();

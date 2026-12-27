@@ -45,6 +45,27 @@ class Evaluation(unittest.TestCase):
         session.measure = measure
         return session,session.pipeline()
 
+    def test_prefill100_bounds_and_cutoff(self):
+        _,self.cfg = evaluate.options(["--mode","candidate","--change","prefill100","--profile","B","--dry-run"])
+        stages = policy.stages(self.cfg)
+        self.assertTrue(all(c["n"]<=100000 for rows in stages.values() for c in rows))
+        self.assertEqual({(c["n"]-c["extra"],c["extra"]) for c in stages[4] if c["mode"]=="restore"
+                          and c["metric"]=="prefill"},
+                         {(n,k) for k in (128,512,2048) for n in (8192,60000,100000-k)})
+        def noise(row,result):
+            if row["level"]==2:
+                result["improved"] = False
+            return result
+        session,code = self.exercise(noise)
+        self.assertEqual(code,"CUTOFF")
+        self.assertTrue(all(r["status"]=="SKIPPED" for r in session.rows if r["level"]>=3))
+
+    def test_moe_host_profile(self):
+        import analysis
+        row, = analysis.moe_host(["NANO_MOE_HOST 4 32 32 320 120 40 0 40 0 140 4480 1024 100 12 45"])
+        self.assertEqual((row["unique"],row["duplicate_fraction"],row["mean_reuse_tokens"]),(160,.5,32))
+        self.assertRaises(ValueError,analysis.moe_host,["NANO_MOE_HOST 4 32"])
+
     def test_explain_is_read_only(self):
         out = io.StringIO()
         with redirect_stdout(out):

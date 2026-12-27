@@ -8,6 +8,28 @@ from pathlib import Path
 from data import require
 from policy import trace
 
+def moe_host(lines):
+    """Host dispatch intervals. Synchronization includes prior GPU work, submit is not DMA completion."""
+    fields = ("layer","clock","tokens","pairs","hits","fills","cpu_experts","evicted",
+              "cpu_pairs","reused","reuse_distance_sum","weight_bytes","read_wait_us","plan_us","submit_us")
+    rows = []
+    for line in lines:
+        if "NANO_MOE_HOST " not in line:
+            continue
+        values = list(map(int,line.split("NANO_MOE_HOST ",1)[1].split()))
+        require(len(values)==len(fields) and min(values)>=0,"host profile schema")
+        row = dict(zip(fields,values))
+        unique = row["hits"]+row["fills"]+row["cpu_experts"]
+        pairs = row["pairs"]
+        require(0<unique<=pairs and row["tokens"]>0 and row["reused"]<=unique
+                and row["cpu_pairs"]<=pairs and row["evicted"]<=row["fills"],"host routing counts")
+        row.update(unique=unique,duplicate_fraction=1-unique/pairs,hit_fraction=row["hits"]/unique,
+                   gpu_pairs=pairs-row["cpu_pairs"],pairs_per_byte=pairs/row["weight_bytes"] if row["weight_bytes"] else None,
+                   mean_reuse_tokens=row["reuse_distance_sum"]/row["reused"] if row["reused"] else None)
+        rows.append(row)
+    require(rows,"no host lookup records")
+    return rows
+
 def trial2(lines):
     layers = defaultdict(list)
     counts = []
@@ -85,11 +107,13 @@ def compare_profiles(a,b):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode",choices=["trial2","trace","trend"])
+    parser.add_argument("mode",choices=["trial2","trace","trend","moe-host"])
     parser.add_argument("file",type=Path)
     parser.add_argument("--candidate",type=Path)
     args = parser.parse_args()
-    if args.mode=="trial2":
+    if args.mode=="moe-host":
+        result = moe_host(args.file.read_text().splitlines())
+    elif args.mode=="trial2":
         result = trial2(args.file.read_text().splitlines())
     else:
         obj = json.loads(args.file.read_text())

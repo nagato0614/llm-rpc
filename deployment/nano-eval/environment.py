@@ -164,7 +164,19 @@ def helpers(cfg, root, binary, identity):
 def model(cfg, root, key, identity, candidate):
     override = cfg["profile_overrides"].get(key)
     base = override["base"] if override else key
-    binary = binaries(cfg,root,base,identity,candidate)
+    variant = candidate and cfg["change"]=="prefill100" and cfg["build"] and "relink" in cfg["build"]
+    binary = binaries(cfg,root,base,identity,candidate and not variant)
+    if variant:
+        import layer_build
+        layer = layer_build.build(root,ROOT,base,cfg["timeout"]["build"],prefill=True,replay=False)
+        def link_runtime(path):
+            path.mkdir()
+            for file in [binary/"llama-server",*binary.glob("*.so*")]:
+                (path/file.name).symlink_to(layer/"libllama.so.1" if file.name=="libllama.so.1" else file)
+        dest = root/"variants"/layer.name
+        atomic_folder(dest,link_runtime)
+        data.require((dest/"libllama.so.1").resolve()==(layer/"libllama.so.1").resolve(),"unexpected relink")
+        binary = dest
     helpers_dir = helpers(cfg,root,binary,identity)
     model = Path(cfg["model"]).expanduser().resolve()
     spec = override or PROFILE["config"][key]
@@ -183,7 +195,9 @@ def model(cfg, root, key, identity, candidate):
     artifacts = [model,binary/"llama-server",helpers_dir/"hook.so",helpers_dir/"probe",*binary.glob("*.so*")]
     hashes = {str(p):data.file_hash(p) for p in artifacts if p!=model}
     hashes[str(model)] = cfg["sha256"]
-    features = PROFILE["features"] if base!="A" else {}
+    features = dict(PROFILE["features"]) if base!="A" else {}
+    if variant:
+        features.update(cfg["build"]["relink"])
     slot = root/"slots"/data.digest([hashes,args,features,identity])
     slot.mkdir(parents=True,exist_ok=True)
     result = dict(server=str(binary/"llama-server"),libraries=str(binary),expected=expected,args=args,
@@ -197,9 +211,9 @@ def model(cfg, root, key, identity, candidate):
         result["stages"] = str(helpers_dir/"stages")
         hashes[result["stages"]] = data.file_hash(result["stages"])
         hashes.update({str(p):data.file_hash(p) for p in ref.glob("libggml*.so.*")})
-    if not cfg["layer_adapter"] and not (candidate and cfg["build"]):
+    if not cfg["layer_adapter"] and (variant or not (candidate and cfg["build"])):
         import layer_build
-        layer = layer_build.build(root,ROOT,base,cfg["timeout"]["build"])
+        layer = layer_build.build(root,ROOT,base,cfg["timeout"]["build"],prefill=bool(variant))
         result["layer_library"] = str(layer/"libllama.so.1")
         hashes[result["layer_library"]] = data.file_hash(layer/"libllama.so.1")
     if cfg["layer_adapter"]:
@@ -242,6 +256,8 @@ def prepare(cfg,root,stages,identity):
         entry["capture"] = str(root/"capture"/data.digest([entry,key]))
         length = 256 if cfg["mode"]=="quick" else 8192
         entry["probe_env"]["NANO_PROBE_LENGTH"] = str(length)
+        if cfg["change"]=="prefill100":
+            entry["probe_env"]["NANO_PREFILL_PROBE"] = "1"
         if cfg["smoke"]:
             entry["probe_env"]["NANO_PROBE_SMOKE"] = "1"
         if cfg["mode"]=="quick" and not cfg["smoke"]:
