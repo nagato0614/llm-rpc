@@ -39,6 +39,10 @@ sudo install -o root -g root -m 0755 deployment/scripts/nano-full-fans.py /usr/l
 
 Mac・Linuxのどちらでも `~/project/llm` から `./nano-token-graph.sh` で連続表示、`./nano-token-graph.sh --once` で1回表示する。Macでは既存のNano用SSH鍵でLinux側の同じスクリプトを実行する。CPU・GPU・RAM・VRAMはLinuxの値。監視を終えるにはCtrl+Cを押す。
 
+`./start-codex-nano.sh --stop` でLinuxのNanoを停止する。使用中のセッションや推論がある場合は停止を拒否する。
+
+グラフは稼働中の構成キー（A、B、D）と生成秒、ms/tokenを表示する。完了時はサーバーの eval time と出力数から算出し、生成中は n_gen と tg から推定する。切替時は監視集計を初期化する。
+
 高速版は `nano-fast.service` のジャーナルを読み、旧版だけが起動している場合は従来のログを読む。表示中の情報源は見出しに示される。旧ログを指定するには両機とも `./nano-token-graph.sh --log logs/nano-service.log` を使う。Macからの相対パスはLinuxの `~/project/llm` を基準に解決する。高速版の入力は、切り捨てのない通常生成のスロット解放時のトークン数から、最後の1個を除く出力数を引いて求める。再利用は入力と新規評価数の差。対応する解放行がない場合や、コンテキストの切り捨て・投機生成でこの計算が使えない場合は「—」を表示する。高速版の初トークンは、サーバーの入力処理開始から最初のトークンをサンプリングするまでの実測秒数（通信・キュー待ちを除く）。
 
 共通の原本は `deployment/nano-token-graph.sh`。フォークを更新した後、両機の `src-cache/` から次を実行して作業ディレクトリの入口を同期する。

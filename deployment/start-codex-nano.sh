@@ -13,7 +13,7 @@ while [[ ${1:-} == --fans || ${1:-} == --profile ]]; do
     shift 2
 done
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo "Usage: $0 [--profile stable|fastest|legacy] [--fans on|off] [--status | --list-profiles] [--check | --list-models | Codex arguments...]"
+    echo "Usage: $0 [--profile stable|fastest|legacy] [--fans on|off] [--status | --list-profiles | --stop] [--check | --list-models | Codex arguments...]"
     echo "--fans on: Linuxの制御可能なファンをセッション中100%に設定（既定off）"
     echo "Example: $0 -C ~/project/my-app"
     exit 0
@@ -23,6 +23,10 @@ ssh_opts=(-i "$HOME/.ssh/id_ed25519_nano_linux" -o IdentitiesOnly=yes -o BatchMo
     -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ConnectTimeout=10
     -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
 case "${1:-}" in
+    --stop)
+        if (( $# != 1 )); then echo "--stop は単独で指定してください。" >&2; exit 2; fi
+        exec ssh "${ssh_opts[@]}" "$host" "bash ~/project/llm/start-nano-fast.sh --stop"
+        ;;
     --status|--list-profiles) exec ssh "${ssh_opts[@]}" "$host" "bash ~/project/llm/start-nano-fast.sh $1" ;;
 esac
 # One private forward per Codex session; parallel sessions can close independently.

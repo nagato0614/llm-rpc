@@ -127,6 +127,8 @@ def consume(line, since_start, completed_at):
         current = number
         tokens, speed = int(match[1]), float(match[2])
         status = f"#{number} 生成中  {tokens:,} tokens  {speed:.2f} tok/s"
+        if speed > 0:
+            status += f"  約{tokens/speed:.2f}秒  {1000/speed:.2f} ms/token"
         if measured_task == number and speed > 0:
             running_tokens = tokens
             running_seconds = tokens / speed
@@ -541,7 +543,7 @@ def display_width(text):
 
 
 def completion_table(entries, requests, columns):
-    headers = ("完了時刻", "タスク", "入力", "再利用", "出力", "tok/s", "初トークン", "入力評価")
+    headers = ("完了時刻", "タスク", "入力", "再利用", "出力", "生成秒", "ms/token", "tok/s", "初トークン", "入力評価")
     rows = []
     for entry in entries:
         timestamp = "—"
@@ -563,7 +565,9 @@ def completion_table(entries, requests, columns):
         rows.append((timestamp, f"#{entry.task}",
                      f"{input_tokens:,}" if input_tokens is not None else "—",
                      f"{cached_tokens:,}" if cached_tokens is not None else "—",
-                     f"{entry.tokens:,}", f"{entry.speed:.2f}",
+                     f"{entry.tokens:,}", f"{entry.generation_seconds:.3f}",
+                     f"{1000*entry.generation_seconds/entry.tokens:.2f}" if entry.tokens else "—",
+                     f"{entry.speed:.2f}",
                      f"{first_token:.2f}秒" if first_token is not None else "—", evaluation))
 
     widths = [max(3, max(map(display_width, column))) for column in zip(headers, *rows)]
@@ -587,7 +591,7 @@ def render(total_tokens, total_seconds, display_status, resources, resource_hist
     lines = [
         f"Mistral 5 Nano — トークン生成  [{source_label}]",
         f"監視開始後の生成トークン合計  {total_tokens:,} tokens",
-        f"監視開始後の平均生成速度      {average}",
+        f"監視開始後の平均生成速度      {average}  生成時間 {total_seconds:.2f}秒",
         display_status,
     ]
     chart_rows = 2 if side_by_side else 4
@@ -619,11 +623,27 @@ def render(total_tokens, total_seconds, display_status, resources, resource_hist
     print(clear + "\n".join(lines), flush=True)
 
 
+def profile_label(pid):
+    if pid:
+        try:
+            env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+            for field in env:
+                if field.startswith(b"NANO_PROFILE_KEY="):
+                    return field.partition(b"=")[2].decode("ascii")
+        except OSError:
+            pass
+    return "—"
+
+
 def consume_journal(cursor, opened):
     command = ["journalctl", "--user", "-b", "-u", fast_unit, "--no-pager", "-q", "-o", "json",
                "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID"]
     if cursor:
         command += ["--after-cursor", cursor]
+    else:
+        invocation = command_output("systemctl", "--user", "show", fast_unit, "-p", "InvocationID", "--value").strip()
+        if re.fullmatch("[0-9a-f]{32}", invocation) and int(invocation,16):
+            command.append("_SYSTEMD_INVOCATION_ID="+invocation)
     # Use journal timestamps directly; the fast server has no HTTP archive.
     with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
         for raw in proc.stdout:
@@ -640,6 +660,8 @@ def consume_journal(cursor, opened):
 
 
 def follow():
+    global source_label, completed_tokens, completed_seconds
+    active_pid = None
     cursor = None
     journal_opened = False
     next_journal = 0
@@ -671,6 +693,15 @@ def follow():
             display_status = None
             if use_journal:
                 if time.monotonic() >= next_journal:
+                    if monitor.pid != active_pid:
+                        active_pid = monitor.pid
+                        source_label = f"{fast_unit} / {profile_label(active_pid)}"
+                        completed_tokens = 0
+                        completed_seconds = 0.0
+                        history.clear()
+                        consume(server_start, False, None)
+                        cursor = None
+                        journal_opened = False
                     cursor = consume_journal(cursor, journal_opened)
                     journal_opened = True
                     next_journal = time.monotonic() + 1
