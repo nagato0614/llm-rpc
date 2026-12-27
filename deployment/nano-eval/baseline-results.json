@@ -523,7 +523,46 @@
       ]
     }
   },
-  "requests": {},
+  "requests": {
+    "A-speed-256-512-1": {
+      "cached": 0,
+      "decode": 33.24859604387253,
+      "decode_gap_ms": 5.0764579256360065,
+      "decode_s": 15.369069999999999,
+      "e2e": 18.73235578997992,
+      "effective": null,
+      "fractions_estimate": [
+        0.17785275046836868,
+        0.8204558023727604,
+        0.0016914471588709724
+      ],
+      "generated": 512,
+      "input": 256,
+      "load_s": 63.85049811395584,
+      "ms_token": 30.076457925636007,
+      "other_estimate_s": 0.031684789979921746,
+      "output_sha256": "23afed52f3201d760166fcae3170980a5c13c21320249979aacee02ae62011eb",
+      "possible": 0,
+      "prefill": 76.83993371355093,
+      "prefill_s": 3.331601,
+      "prefill_target_s": 1.024,
+      "recomputed": 0,
+      "reuse": 0,
+      "sse_intervals_ms": {
+        "maximum": 42.01454698340967,
+        "mean": 30.076498305265574,
+        "over100": 0,
+        "over1000": 0,
+        "p50": 29.88032199209556,
+        "p95": 34.017120517091826,
+        "p99": 36.39422029955312
+      },
+      "steps": 511,
+      "ttft": 3.3630920500145294,
+      "windows": [],
+      "e2e_gap_s": 3.73235578997992
+    }
+  },
   "quality": {},
   "diagnostics": {
     "overlap-profile100": {

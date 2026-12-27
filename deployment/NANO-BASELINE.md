@@ -31,6 +31,8 @@ Bは40.409、40.663、41.106 tok/s。中央値40.663、24.59 ms/token。A比+24.
 
 Cは41.339、41.724、41.358 tok/s。中央値41.358、過去比+0.20%。Prefill中央値128.604 tok/s。Dは41.256、41.832、41.430 tok/s。中央値41.430。DとCの中央値差0.072 tok/sは観測範囲0.575 tok/sより小さいため、長文版の速度優位は未確定。C・DはAとの生成テキスト一致が各0/3。C・Dの8K試験ではVRAMが約15,700 MiBの表示値に達した。温度・クロックはJSONに記録。実行順はA、B、C、Dで各3回連続。交互測定による再確認が必要。
 
+Aの新試験基盤による256入力・512生成はE2E 18.732秒、TTFT 3.363秒、Decode 33.249 tok/s、Prefill 76.840 tok/s。15秒との差は+3.732秒。SSE通知間隔のP50 / P95 / P99 / 最大は29.880 / 34.017 / 36.394 / 42.015 ms。モデルロード63.850秒は除外。1回の暫定値。直後の18080再利用でEADDRINUSEとなり、待受が終了したことを確認。事前bindにSO_REUSEADDRを追加し、完了済みの結果を再利用して品質試験から再開した。
+
 ## 起動・復旧
 
 Macの start-codex-nano.sh は既定 stable、明示 --profile fastest または --profile legacy、--list-profiles、--status、--list-models、--check、--fans、-C を受け付ける。Codex自身の --profile は -C の後に置く。fastest は暫定D。過去の常用条件対照では6656 MiB・ubatch 16が品質閾値外。stable と legacy は A。Linuxは systemd-run で nano-fast.service を作成。MacセッションごとにSSHで共有ロックを保持し、別のSSHトンネルを127.0.0.1へ張る。切替時は排他ロック、接続、スロット、測定ジョブを確認する。終了後に再実行する。
@@ -44,6 +46,8 @@ export NANO_CMAKE="$HOME/project/llm/.tools/cmake-3.31.8-linux-x86_64/bin/cmake"
 bash deployment/scripts/rebuild-nano-profile.sh C "$HOME/project/llm/nano-mac-rpc/rebuild-C"
 bash deployment/scripts/rebuild-nano-profile.sh D "$HOME/project/llm/nano-mac-rpc/rebuild-D"
 ```
+
+Macの実行環境でスクリプト経由のSSH接続は Operation not permitted。Linux側の一覧、停止状態表示、測定中の起動拒否とハッシュ検証を確認。MacのCodex連携、実サーバー切替、画像、ツールは未検証。
 
 ## 評価
 

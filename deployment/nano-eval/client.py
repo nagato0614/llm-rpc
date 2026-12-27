@@ -224,6 +224,7 @@ def isolated(config, folder, callback, hook=True):
     require(not any(x.startswith(("--host","--port","--parallel","--ctx-size","--slot-save-path","--spec"))
                     for x in config["args"]),"unsafe arguments")
     with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         sock.bind(("127.0.0.1",18080))
     gpu = subprocess.check_output(["nvidia-smi","--query-compute-apps=pid","--format=csv,noheader"])
     require(not gpu.strip(),"GPU occupied")
