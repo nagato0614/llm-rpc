@@ -1,0 +1,37 @@
+--- ../../src-cache/deployment/scripts/bench-zen2.cpp	2026-12-27 02:20:53.623587171 +0900
++++ zen2-test/rep.cpp	2026-12-27 02:10:18.877707556 +0900
+@@ -1,5 +1,3 @@
+-// Run against the matching ggml-cpu shared library on Linux.
+-// Output: input width, raw hot, packed hot, convert + packed, raw streaming (us/matrix).
+ #include "ggml-cpu.h"
+ #include "repack.h"
+ #include <algorithm>
+@@ -74,8 +72,7 @@
+                 max_value = std::max(max_value, std::abs(double(a[r])));
+             }
+         }
+-        std::printf("check %d %.9g %.9g
+-", n, max_error, max_value);
++        std::printf("check %d %.9g %.9g\n", n, max_error, max_value);
+         for (int k = 0; k < 21; ++k) {
+             double times[4]{};
+             for (int j = 0; j < 4; ++j) {
+@@ -87,8 +84,7 @@
+                 }
+                 times[mode] = (omp_get_wtime() - start) * 1e6 / count;
+             }
+-            if (k) std::printf("%d %.3f %.3f %.3f %.3f
+-", n, times[0], times[1], times[2], times[3]);
++            if (k) std::printf("%d %.3f %.3f %.3f %.3f\n", n, times[0], times[1], times[2], times[3]);
+         }
+     }
+ }
+3d9e015b724f0755d18196fa97171c25701f796991888cdc2cbd0a6e8355ef6f  zen2-test/rep.cpp
+71d846a73b4de133e6080913f50112fe3e95124266f434ef017ed82411a7e516  zen2-test/rep
+18:        std::fprintf(stderr,"NANO_COUNT %llu %llu %llu %llu %llu\n",
+10:          "prefill_ms": 642.019,
+19:            "mean_cpu_cores": 8.059111209205783,
+33:          "prefill_ms": 507.626,
+42:            "mean_cpu_cores": 8.018468851360351,
+56:          "prefill_ms": 505.124,
+65:            "mean_cpu_cores": 8.03874113861731,

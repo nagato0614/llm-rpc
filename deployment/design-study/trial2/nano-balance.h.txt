@@ -1,0 +1,58 @@
+#pragma once
+#include <cstdint>
+
+// For an isolated Nano screen with one-token decode and at most ten routes.
+struct nano_balance {
+    static constexpr int routes = 10;
+    uint32_t start, bin, warm, selected;
+    uint32_t cpu_done, gpu_done;
+    uint32_t steps, hits, fills, cpu, elapsed_us, cpu_us, gpu_us, wait_us;
+    uint32_t elapsed[11][11];
+    uint32_t visits[11];
+    uint32_t samples[11][11];
+};
+#ifdef __CUDACC__
+#define NANO_FN __host__ __device__
+#else
+#define NANO_FN
+#endif
+NANO_FN inline int nano_choose(const nano_balance & s, int misses, int default_cpu) {
+    const int low = misses / 2 > 0 ? misses / 2 - 1 : 0;
+    const int high = (misses + 1) / 2 + 1 < misses ? (misses + 1) / 2 + 1 : misses;
+    const uint32_t width = high - low + 1;
+    const auto visits = s.visits[misses];
+    if (visits < 4 * width || visits % 32 == 0) {
+        const uint32_t shift = visits < 4 * width ? visits : visits / 32;
+        return low + shift % width;
+    }
+    uint32_t best = UINT32_MAX;
+    for (int c = low; c <= high; ++c) {
+        const auto t = s.elapsed[misses][c];
+        if (t && t < best) best = t;
+    }
+    if (best == UINT32_MAX) return default_cpu;
+    for (int c = high; c >= low; --c) {
+        const auto t = s.elapsed[misses][c];
+        if (t && t <= best + best / 50) return c;
+    }
+    return default_cpu;
+}
+NANO_FN inline void nano_record(nano_balance & s, uint32_t now) {
+    if (!s.warm) return;
+    const auto ns = now - s.start;
+    if (!ns || ns > 100000000U) return;
+    const unsigned m = s.bin / 11, c = s.bin % 11;
+    ++s.steps;
+    s.hits += s.selected - m;
+    s.fills += m - c;
+    s.cpu += c;
+    s.elapsed_us += ns / 1000;
+    s.gpu_us += s.gpu_done / 1000;
+    s.cpu_us += s.cpu_done / 1000;
+    if (s.cpu_done > s.gpu_done) s.wait_us += (s.cpu_done - s.gpu_done) / 1000;
+    uint32_t & t = s.elapsed[m][c];
+    const uint32_t clipped = t && ns > 2 * t ? 2 * t : ns;
+    t = t ? (7 * t + clipped) / 8 : ns;
+    ++s.samples[m][c];
+    ++s.visits[m];
+}

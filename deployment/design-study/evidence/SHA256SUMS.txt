@@ -1,0 +1,13 @@
+835a7830efcb67fbd68644c53709c47a4806043134769a8c01173abf1effacc2  trial2/internal-ops.cu
+92d073722bfff00be83c74df241e16c7ec0be69734ebd54d1b59ae1033625946  trial2/llama-moe-cache.cpp
+98c21ddaf5490b44d3e84ae83255456b9736e18b6827cb804ea57088cb26353e  trial2/nano-balance.h
+179459099152e216cc077f3fd1c77dd853e06d2d5a468128bf44a5b990b7bfa5  trial2/build.py
+12018bed953ce1177e9d6f834f6c87b4e28e512990316e124addb752fe4d6bb0  trial2/libggml-cuda.so.1
+be595535d6fbbcaf1e9dc4c65bb54ac3704c790127c72f416aff059d6aeafb83  trial2/libllama.so.1
+4e2dbbdb8ffb45d756e7ae40aa0049a9d3cc5d56b56ac1d6420603168077c840  ../../fast-runtime/bin/libggml-cpu.so.1
+3b1e751d9cdd8b557cb11d4cfe256614897ad697ed1e7c688290289f12167aea  ../../fast-runtime/bin/libggml-cuda.so.1
+86891d0663209c2b6d1ac8f32aba456adf6be11ead976633f3cfedadf3f019ea  ../../fast-runtime/bin/libllama.so.1
+cf0031f530f2749f132694800464a3f46d22adb5ab582a983b52995439b523e9  ../depth40-p0rnwsv5/fixed-logits.so
+84080d358d9ff402c5c7da22dcc005b31f7ea8ba0ead5ed340a3162d3024337b  ../depth40-p0rnwsv5/count-sample.so
+3d9e015b724f0755d18196fa97171c25701f796991888cdc2cbd0a6e8355ef6f  zen2-test/rep.cpp
+b26e79ececc266482ab2a29d85415863dbebfc456bb3a646266c16d388acb28e  route8k/routing.mct

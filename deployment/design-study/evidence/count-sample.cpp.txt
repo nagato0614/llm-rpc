@@ -1,0 +1,22 @@
+#include "llama.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+#include <dlfcn.h>
+struct common_sampler;
+llama_token common_sampler_sample(common_sampler *sampler,llama_context *ctx,int idx,bool grammar_first) {
+    using sample_t=decltype(&common_sampler_sample);
+    static auto real=reinterpret_cast<sample_t>(dlsym(RTLD_NEXT,"_Z21common_sampler_sampleP14common_samplerP13llama_contextib"));
+    static auto read=reinterpret_cast<void(*)(uint64_t *)>(dlsym(RTLD_DEFAULT,"nano_depth_read_counters"));
+    if (!real || !read) std::abort();
+    const auto result=real(sampler,ctx,idx,grammar_first);
+    static uint64_t step=0; ++step;
+    uint64_t at=step%512;
+    if (at==32 || at==480) {
+        uint64_t v[4]{};
+        read(v);
+        std::fprintf(stderr,"NANO_COUNT %llu %llu %llu %llu %llu\n",
+            (unsigned long long)step,(unsigned long long)v[0],(unsigned long long)v[1],(unsigned long long)v[2],(unsigned long long)v[3]);
+    }
+    return result;
+}

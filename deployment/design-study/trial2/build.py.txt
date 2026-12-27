@@ -1,0 +1,129 @@
+"""Build isolated Linux trial libraries from the original release objects."""
+import json
+from pathlib import Path
+import shlex
+import subprocess
+
+out = Path(__file__).resolve().parent
+root = out.parents[2]
+llama_build = root / 'logs/long-context-500k-1640/fork-bound-build'
+cuda_build = Path.home() / 'project/llm/llama.cpp/build-cuda'
+
+def build(build_dir, name, target, soname, replacements):
+    entries = json.loads((build_dir / 'compile_commands.json').read_text())
+    entry = next(v for v in entries if v['file'].endswith('/'+name))
+    source = Path(entry['file'])
+    text = source.read_text()
+    if name == 'llama-moe-cache.cpp':
+        text = (root / 'logs/depth40-p0rnwsv5/counterlib' / name).read_text()
+    for before, after in replacements:
+        if text.count(before) != 1:
+            raise RuntimeError(f'{name}: unexpected source for {before[:85]}')
+        text = text.replace(before, after)
+    trial = out / name
+    trial.write_text(text)
+    cc = shlex.split(entry['command'])
+    cc[cc.index(str(source))] = str(trial)
+    obj = out / (name + '.o')
+    cc[cc.index('-o') + 1] = str(obj)
+    subprocess.run(cc + ['-I',str(source.parent)],cwd=entry['directory'],check=True)
+    target_dir = build_dir / target
+    link = shlex.split((target_dir/'link.txt').read_text())
+    base = target_dir.parents[1]
+    rel_obj = str(target_dir.relative_to(base) / (name+'.o'))
+    if rel_obj in link:
+        link[link.index(rel_obj)] = str(obj)
+    else:
+        rsp = target_dir/'objects1.rsp'
+        objects = shlex.split(rsp.read_text())
+        objects[objects.index(rel_obj)] = str(obj)
+        (out/'objects.rsp').write_text(shlex.join(objects))
+        link[link.index('@'+str(rsp.relative_to(base)))] = '@'+str(out/'objects.rsp')
+    link[link.index('-o')+1] = str(out / soname)
+    subprocess.run(link,cwd=base,check=True)
+
+def add_header(name):
+    return (f'#include "{name}"',f'#include "{name}"\n#include "nano-balance.h"')
+
+# Only the dedicated build allocates the additional group-local state.
+build(llama_build, 'llama-moe-cache.cpp','src/CMakeFiles/llama.dir','libllama.so.1',[
+    add_header('llama-moe-cache.h'),
+    ('                if (!g.dev.dev_newer) continue;', '''                if (!g.dev.dev_newer) continue;
+                if (g.dev.carry && g.dev.carry->ne[1] > 1) {
+                    const size_t n = g.dev.carry->ne[0];
+                    std::vector<nano_balance> rows(n);
+                    ggml_backend_tensor_get(g.dev.carry, rows.data(), n*sizeof(int32_t), n*sizeof(nano_balance));
+                    for (int32_t il : g.layers) {
+                        const auto & r = rows[il];
+                        fprintf(stderr, "NANO_LAYER %d %u %u %u %u %u %u %u %u\\n", il, r.steps, r.hits, r.fills,
+                                r.cpu, r.elapsed_us, r.cpu_us, r.gpu_us, r.wait_us);
+                    }
+                }'''),
+    ('g.dev.carry = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_layer);',
+     'g.dev.carry = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_layer, 1 + sizeof(nano_balance)/sizeof(int32_t));'),
+    ('ggml_backend_tensor_set(g.dev.carry, carry.data(), 0, ggml_nbytes(g.dev.carry));',
+     'ggml_backend_tensor_set(g.dev.carry, carry.data(), 0, carry.size()*sizeof(int32_t));'),
+    ('ggml_backend_tensor_get(g.dev.carry, carry.data(), 0, ggml_nbytes(g.dev.carry));',
+     'ggml_backend_tensor_get(g.dev.carry, carry.data(), 0, carry.size()*sizeof(int32_t));'),
+])
+timer = '''static __device__ uint32_t nano_now() {
+    uint32_t t;
+    asm volatile("mov.u32 %0, %%globaltimer_lo;" : "=r"(t));
+    return t;
+}
+static __global__ void nano_mark(nano_balance * balance, bool cpu) {
+    const auto dt = nano_now() - balance->start;
+    if (cpu) balance->cpu_done = dt;
+    else balance->gpu_done = dt;
+}
+static nano_balance * balance_for(const ggml_tensor * op) {
+    if (!op || !op->src[7] || op->src[7]->ne[1] != 1 + sizeof(nano_balance)/sizeof(int32_t) ||
+        ggml_nrows(op->src[0]) != 1 || ggml_nelements(op->src[0]) > nano_balance::routes) return nullptr;
+    auto * carry = (int32_t *)op->src[7]->data;
+    return (nano_balance *)(carry + op->src[7]->ne[0]) + op->op_params[GGML_INTERNAL_OP_PARAMS];
+}
+static nano_balance * balance_for_view(const ggml_tensor * rows) {
+    const auto * a = rows ? rows->view_src : nullptr;
+    const char * id = a ? ggml_internal_op_id(a) : nullptr;
+    return id && strcmp(id, "ggml_internal_cache_assign") == 0 ? balance_for(a) : nullptr;
+}
+'''
+assign = '        if (n_keep > 0) {'
+hostmark = '    const bool    vec4 = dst->ne[0] % 4'
+build(cuda_build, 'internal-ops.cu','ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir','libggml-cuda.so.1',[
+    add_header('internal-ops.cuh'),
+    ('static __global__ void cache_assign(',timer+'\nstatic __global__ void cache_assign('),
+    ('const int il, const int n_ids, const int n_tokens, const uint32_t share_q, const int n_zero) {',
+     'const int il, const int n_ids, const int n_tokens, const uint32_t share_q, const int n_zero, nano_balance * balance, bool adaptive) {'),
+    (assign,'''        if (balance) {
+            balance->warm = *st.n_filled == st.n_slots && share_q > 0 && share_q < 65536;
+            if (balance->warm) {
+                if (adaptive) n_keep = nano_choose(*balance, n, n_keep);
+                balance->selected = n_ids;
+                balance->bin = n * 11 + n_keep;
+                balance->start = nano_now();
+            }
+        }
+'''+assign),
+    ('ggml_nelements(carry) != st.n_layer','(carry->ne[0] != st.n_layer || (carry->ne[1] != 1 && carry->ne[1] != 1 + sizeof(nano_balance)/sizeof(int32_t)) || carry->ne[2] != 1 || carry->ne[3] != 1)'),
+    ('(int) dst->op_params[GGML_INTERNAL_OP_PARAMS + 4]);','(int) dst->op_params[GGML_INTERNAL_OP_PARAMS + 4], balance_for(dst), std::getenv("NANO_BALANCE_FIXED") == nullptr);'),
+    ('float * dst_ptr, const int64_t ne0) {','float * dst_ptr, const int64_t ne0, nano_balance * balance) {'),
+    ('    if (ticket[0] == 0 ||', '''    if (balance && k == 0 && i == 0) nano_record(*balance, nano_now());
+    if (ticket[0] == 0 ||'''),
+    (hostmark,'''    auto * balance = balance_for_view(rows);
+'''+hostmark),
+    ('            cache_stream_wait(as, ctx.stream(), as.streams[CUDA_CACHE_FILL_STREAMS + 1]);',
+     '''            if (std::getenv("NANO_BALANCE_TIMING") != nullptr) {
+                for (const auto * call : as.calls) {
+                    if (auto * b = balance_for_view(call->src[0])) {
+                        nano_mark<<<1,1,0,ctx.stream()>>>(b, false);
+                        nano_mark<<<1,1,0,as.streams[CUDA_CACHE_FILL_STREAMS + 1]>>>(b, true);
+                    }
+                }
+            }
+            cache_stream_wait(as, ctx.stream(), as.streams[CUDA_CACHE_FILL_STREAMS + 1]);'''),
+    ('ggml_cuda_kernel_launch(host_add<true>, launch_params,\n            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0]);',
+     'ggml_cuda_kernel_launch(host_add<true>, launch_params,\n            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0], balance);'),
+    ('ggml_cuda_kernel_launch(host_add<false>, launch_params,\n            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0]);',
+     'ggml_cuda_kernel_launch(host_add<false>, launch_params,\n            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0], balance);'),
+])

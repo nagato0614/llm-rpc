@@ -1,0 +1,107 @@
+"""Run on the idle Linux Nano. Takes candidate name, cache MiB, ubatch, share and mode."""
+import array
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+from diagnose import capture
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+root = Path(__file__).resolve().parent
+old = root.parent / 'decode40-kzzZ2PXB'
+depth = root.parent / 'depth40-p0rnwsv5'
+runtime = root.parent.parent
+bench = runtime / 'src-cache/deployment/scripts/benchmark-long.py'
+name, size, ub, share, mode = sys.argv[1:6]
+port = 0
+api = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def fetch(path, payload=None):
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(f'http://127.0.0.1:{port}'+path,data,{'Content-Type':'application/json'})
+    with api.open(req,timeout=600) as f:
+        return json.load(f)
+def save(file, data):
+    file.write_text(json.dumps(data, indent=2)+'\n')
+def smi(*args):
+    return subprocess.check_output(['nvidia-smi',*args],text=True).strip()
+if smi('--query-compute-apps=pid','--format=csv,noheader'):
+    raise RuntimeError('GPU occupied')
+with socket.socket() as test:
+    test.bind(('127.0.0.1',port))
+    port = test.getsockname()[1]
+case = root / name
+case.mkdir()
+cfg=json.loads((old/'ref/config.json').read_text())
+args=cfg['command']
+assert args[args.index('--host')+1]=='127.0.0.1'
+for flag,value in [('--port',str(port)),('--moe-cache-mib',size),('-ub',ub),('--moe-cache-cpu-share',share),('--cache-disk',str(case/'disk')),('--slot-save-path',str(case/'slots'))]:
+    args[args.index(flag)+1]=value
+(case/'disk').mkdir()
+(case/'slots').mkdir()
+env=dict(os.environ,LD_LIBRARY_PATH=cfg['library_path'])
+if mode=='count':
+    env.update(LD_PRELOAD=str(depth/'count-sample.so'),LD_LIBRARY_PATH=str(depth/'counterlib')+':'+env['LD_LIBRARY_PATH'])
+if mode in ('trace','diag'):
+    (case/'control').mkdir()
+    env['NANO_TF_DIR']=str(case/'control')
+    env['LD_PRELOAD']=str(depth/'fixed-logits.so')
+if mode=='diag':
+    env['LD_PRELOAD']=str(depth/'count-sample.so')+':'+env['LD_PRELOAD']
+    env['NANO_BALANCE_TIMING']='1'
+if mode=='trace':
+    env['LLAMA_MOE_CACHE_TRACE']=str(case/'routing.mct')
+if os.environ.get('TRIAL_LIB'):
+    env['LD_LIBRARY_PATH']=os.environ['TRIAL_LIB']+':'+env['LD_LIBRARY_PATH']
+save(case/'config.json',dict(command=args,env={k:env[k] for k in ('LD_LIBRARY_PATH','LD_PRELOAD','LLAMA_MOE_CACHE_TRACE','NANO_BALANCE_FIXED','NANO_BALANCE_TIMING','NANO_TF_DIR') if k in env}))
+with (case/'server.log').open('w') as log, contextlib.ExitStack() as stack:
+    p=subprocess.Popen(args,env=env,stdout=log,stderr=log)
+    def stop():
+        if p.poll() is None:
+            p.terminate()
+            try: p.wait(60)
+            except subprocess.TimeoutExpired: p.kill(); p.wait()
+    stack.callback(stop)
+    for _ in range(360):
+        if p.poll() is not None: raise RuntimeError('startup failed')
+        try:
+            if fetch('/health').get('status')=='ok':break
+        except OSError: pass
+        time.sleep(1)
+    else: raise TimeoutError('startup')
+    assert [m['id'] for m in fetch('/v1/models')['data']]==['nano-local']
+    for f in ('prompt.json','prompt.u32le'):
+        (case/f).symlink_to(old/f)
+    if mode in ('trace','diag'):
+        capture(case,depth,fetch,mode)
+        sys.exit(0)
+    if mode=='count':
+        n=int(sys.argv[6])
+        slot=f'prefix-{n}.bin'
+        (case/'slots'/slot).symlink_to(depth/'ref/slots'/slot)
+        restored=fetch('/slots/0?action=restore',{'filename':slot})
+        assert restored['n_restored']==n-34
+        more=['--reuse']; runs=[('count',n,512)]
+    else:
+        more=[]; runs=[('warm',40,128)]+[(f'r{i}',8192,1024) for i in (1,2,3)]
+    with (case/'telemetry.csv').open('w') as data:
+        monitor=subprocess.Popen(['nvidia-smi','dmon','-i','0','-s','mt','-d','1','-o','DT'],stdout=data)
+        stack.callback(monitor.wait)
+        stack.callback(monitor.terminate)
+        mem=open(case/'memory.log','w')
+        memproc=subprocess.Popen(['pidstat','-rh','-p',str(p.pid),'1'],stdout=mem) if __import__('shutil').which('pidstat') else None
+        stack.callback(mem.close)
+        if memproc:
+            stack.callback(memproc.wait);stack.callback(memproc.terminate)
+        for label,n,out in runs:
+            start=time.time()
+            subprocess.run([sys.executable,str(bench),'--port',str(port),str(case),'run',label,'--input',str(n),'--output',str(out),'--keep-suffix',*more],check=True,stdout=subprocess.DEVNULL)
+            result=json.loads((case/label/'result.json').read_text())
+            assert result['valid']
+            print(name,label,round(result['timings']['predicted_per_second'],3),flush=True)
+            with open(case/'rss.tsv','a') as f:
+                f.write(f"{label}\t"+next(l for l in Path(f'/proc/{p.pid}/status').read_text().splitlines() if l.startswith('VmHWM:'))+'\n')

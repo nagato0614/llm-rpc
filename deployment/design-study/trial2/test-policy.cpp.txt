@@ -1,0 +1,28 @@
+#include "nano-balance.h"
+#include <cassert>
+#include <cstdint>
+
+int main() {
+    for (int misses = 0; misses <= nano_balance::routes; ++misses) {
+        nano_balance s{};
+        s.warm = 1;
+        s.selected = 10;
+        const int optimum = (misses + 1) / 2;
+        for (uint32_t i = 0; i < 256; ++i) {
+            const int c = nano_choose(s, misses, misses / 2);
+            assert(0 <= c && c <= misses);
+            const int d = c > optimum ? c - optimum : optimum - c;
+            const auto ns = 100000U + d * 25000U;
+            s.bin = misses * 11 + c;
+            s.start = UINT32_MAX - 42;
+            s.cpu_done = ns;
+            s.gpu_done = ns - 10000;
+            nano_record(s, s.start + ns);
+            if (i > 80 && i % 32) assert(c == optimum);
+        }
+        assert(s.steps == 256 && s.hits + s.fills + s.cpu == 256 * 10 && s.wait_us == 256 * 10);
+        s.visits[misses] = 129;
+        for (int c = 0; c <= misses; ++c) s.elapsed[misses][c] = 100000 + c * 100;
+        assert(nano_choose(s, misses, 0) == (optimum+1 < misses ? optimum+1 : misses));
+    }
+}

@@ -1,0 +1,57 @@
+// Dedicated, single-request teacher-forcing harness. The production server never loads this file.
+#include "llama.h"
+#include <dlfcn.h>
+#include <cstdlib>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+#include <set>
+#include <unistd.h>
+
+struct common_sampler;
+template<class T> static T lookup(const char *name) {
+    auto fn=reinterpret_cast<T>(dlsym(RTLD_NEXT,name));
+    if (!fn) std::abort();
+    return fn;
+}
+llama_token common_sampler_sample(common_sampler *sampler,llama_context *ctx,int idx,bool grammar_first) {
+    static auto sample=lookup<decltype(&common_sampler_sample)>("_Z21common_sampler_sampleP14common_samplerP13llama_contextib");
+    auto actual=sample(sampler,ctx,idx,grammar_first);
+    const char *folder=std::getenv("NANO_TF_DIR");
+    if (!folder) return actual;
+    static std::vector<int> tokens;
+    static std::set<size_t> selected;
+    static size_t step=0;
+    const auto prefix=std::string(folder)+"/";
+    if (tokens.empty()) {
+        std::ifstream file(prefix+"request");
+        if (!file) return actual;
+        size_t n,k;
+        if (!(file >> n >> k) || !n || n>65536 || k>n) std::abort();
+        selected.clear();
+        for (size_t i=0,index;i<k;++i) {
+            if (!(file>>index) || index>=n) std::abort();
+            selected.insert(index);
+        }
+        tokens.resize(n);
+        for (auto &v:tokens) if (!(file>>v)) std::abort();
+        if (::unlink((prefix+"request").c_str())) std::abort();
+        step=0;
+    }
+    static auto model=lookup<decltype(&llama_get_model)>("llama_get_model");
+    static auto vocab=lookup<decltype(&llama_model_get_vocab)>("llama_model_get_vocab");
+    static auto count=lookup<decltype(&llama_vocab_n_tokens)>("llama_vocab_n_tokens");
+    static auto logits=lookup<decltype(&llama_get_logits_ith)>("llama_get_logits_ith");
+    const int nv=count(vocab(model(ctx)));
+    if (selected.count(step)) {
+        auto *row=logits(ctx,idx);if (!row) std::abort();
+        std::ofstream out(prefix+"row-"+std::to_string(step)+".f32",std::ios::binary|std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(row),nv*sizeof(float));
+        out.close(); if (!out) std::abort();
+    }
+    int next=tokens.at(step++);
+    if (next<0 || next>=nv) std::abort();
+    if (step==tokens.size()) tokens.clear();
+    return next;
+}

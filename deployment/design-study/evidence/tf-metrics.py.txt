@@ -1,0 +1,43 @@
+"""Compare full-vocabulary f32 rows at identical histories. Python standard library only."""
+import argparse, array, heapq, json, math, statistics, sys
+from pathlib import Path
+def load_row(d,step,vocab):
+    raw=(d/f'row-{step}.f32').read_bytes()
+    if len(raw)!=4*vocab:raise ValueError('incomplete logits row')
+    x=array.array('f');x.frombytes(raw)
+    if sys.byteorder!='little':x.byteswap()
+    return x
+def compare(ref,trial):
+    a=json.loads((ref/'manifest.json').read_text())
+    if a!=json.loads((trial/'manifest.json').read_text()):raise ValueError('histories or target IDs differ')
+    rows=[]
+    for step in a['positions']:
+        x,y=(load_row(d,step,a['vocab_size']) for d in [ref,trial])
+        new=sum(math.isfinite(v) and not math.isfinite(w) for v,w in zip(x,y))
+        if not all(map(math.isfinite,x)) or not all(map(math.isfinite,y)):raise ValueError(f'nonfinite row {step}, new {new}')
+        def logprob(v):
+            m=max(v);z=math.log(math.fsum(math.exp(t-m) for t in v))
+            return [t-m-z for t in v]
+        lp,lq=logprob(x),logprob(y)
+        def top(v):return heapq.nlargest(5,range(len(v)),key=v.__getitem__)
+        ix,iy=top(x),top(y);target=a['fixed'][step]
+        rows.append(dict(step=step,kl=math.fsum(math.exp(p)*(p-q) for p,q in zip(lp,lq)),nll_ref=-lp[target],nll_trial=-lq[target],
+                         top1=ix[0]==iy[0],top5=len(set(ix)&set(iy))/5,
+                         ref_gap=x[ix[0]]-x[ix[1]],trial_gap=y[iy[0]]-y[iy[1]],
+                         ref_preference=x[ix[0]]-x[iy[0]],trial_preference=y[iy[0]]-y[ix[0]],
+                         max_logit_abs=max(abs(p-q) for p,q in zip(x,y)),new_nonfinite=new))
+    return dict(summary=summarize(rows),rows=rows)
+
+def summarize(rows):
+    if not rows:raise ValueError('no samples')
+    mean=lambda k:statistics.mean(d[k] for d in rows)
+    kl=sorted(d['kl'] for d in rows);u=(len(kl)-1)*.99;lo=math.floor(u)
+    p99=kl[lo]+(u-lo)*(kl[math.ceil(u)]-kl[lo]);ppl=math.expm1(mean('nll_trial')-mean('nll_ref'))
+    summary=dict(n=len(rows),kl_mean=mean('kl'),kl_p99=p99,kl_max=kl[-1],kl_median=statistics.median(kl),
+                 top1_mean=mean('top1'),top5_mean=mean('top5'),ppl_ref=math.exp(mean('nll_ref')),
+                 ppl_trial=math.exp(mean('nll_trial')),ppl_relative=ppl,new_nonfinite=sum(d['new_nonfinite'] for d in rows))
+    summary['pass']=summary['kl_mean']<=.001 and p99<=.01 and abs(ppl)<=.01 and mean('top1')>=.99 and mean('top5')>=.98 and not summary['new_nonfinite']
+    return summary
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('ref',type=Path);p.add_argument('trial',type=Path);p.add_argument('output',type=Path)
+    arg=p.parse_args();arg.output.write_text(json.dumps(compare(arg.ref,arg.trial),indent=2)+'\n')

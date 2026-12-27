@@ -1,0 +1,69 @@
+"""Capture fixed histories on an isolated Nano process; compare full-vocabulary logits."""
+import array
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+import sys
+
+def capture(case, depth, fetch, mode):
+    raw = (case/'prompt.u32le').read_bytes()
+    meta = json.loads((case/'prompt.json').read_text())
+    assert len(raw) == 500000*4 and hashlib.sha256(raw).hexdigest() == meta['sha256']
+    ids = array.array('I')
+    ids.frombytes(raw)
+    if sys.byteorder != 'little': ids.byteswap()
+    tail = meta['suffix_tokens']
+    control = case/'control'
+    vocab = fetch('/v1/models')['data'][0]['meta']['n_vocab']
+    requests = [(8192,512),(256,128)]
+    if mode=='trace':
+        requests.append((8192,512))
+    for index, (n, length) in enumerate(requests):
+        prompt = list(ids[:n-tail])+list(ids[-tail:])
+        targets = list(ids[17623:17623+length])
+        positions = [] if mode == 'trace' else list(range(0,length,8 if n==8192 else 1))
+        dst = case/(f'tf-{n}' if index < 2 else f'tf-{n}-repeat')
+        dst.mkdir()
+        manifest = dict(prefix_count=n, prefix_sha256=hashlib.sha256(struct.pack(f'<{n}I',*prompt)).hexdigest(),
+                        fixed=targets, positions=positions,vocab_size=vocab)
+        (dst/'manifest.json').write_text(json.dumps(manifest,indent=2))
+        tmp = control/'request.tmp'
+        tmp.write_text(' '.join(map(str,[length,len(positions),*positions,*targets])))
+        tmp.replace(control/'request')
+        res = fetch('/completion',dict(model='nano-local',id_slot=0,prompt=prompt,n_predict=length,
+                  temperature=0,seed=42,ignore_eos=True,cache_prompt=False,n_probs=1,
+                  post_sampling_probs=False,return_tokens=True))
+        assert res['tokens']==targets and res['tokens_evaluated']==n and res['tokens_predicted']==length
+        assert res['timings']['cache_n']==0 and res['timings']['prompt_n']==n and not res['truncated']
+        for i in positions:
+            f = control/f'row-{i}.f32'
+            assert f.stat().st_size==4*vocab
+            shutil.move(str(f),dst/f.name)
+        (dst/'timing.json').write_text(json.dumps(res['timings'],indent=2))
+        if n==8192 and mode=='diag':
+            data=(case/'server.log').read_text()
+            counts=[list(map(int,s.split())) for s in re.findall(r'NANO_COUNT ([0-9 ]+)',data)]
+            assert len(counts)==2
+            steps,hits,fills,cpu,volume = [b-a for a,b in zip(*counts)]
+            assert steps==448 and hits+fills+cpu==280*steps and volume==3342336*fills
+            layer_rows={}
+            for s in re.findall(r'NANO_LAYER ([0-9 ]+)',data):
+                layer,*row=map(int,s.split())
+                layer_rows.setdefault(layer,[]).append(row)
+            rows={}
+            fields=['steps','hits','fills','cpu','total_us','cpu_us','gpu_us','gpu_wait_for_cpu_us']
+            assert len(layer_rows)==28, len(layer_rows)
+            for il,samples in layer_rows.items():
+                assert len(samples)==2
+                row=dict(zip(fields,[b-a for a,b in zip(*samples)]))
+                assert row['steps']==steps and sum(row[k] for k in ('hits','fills','cpu'))==10*steps, (il,row)
+                rows[il]=row
+            for k,t in [('hits',hits),('fills',fills),('cpu',cpu)]:
+                assert sum(r[k] for r in rows.values())==t
+            result=dict(steps=steps,hits=hits,fills=fills,cpu=cpu,replacements=fills,
+                        weight_bytes_per_token=volume/steps,layers=rows)
+            (case/'counts.json').write_text(json.dumps(result,indent=2))
+        print(case.name,n,length,'fixed tokens verified',flush=True)

@@ -1,0 +1,273 @@
+--- a/ggml/src/ggml-cuda/internal-ops.cu
++++ b/ggml/src/ggml-cuda/internal-ops.cu
+@@ -1,6 +1,7 @@
+ #include "common-context.cuh"
+ #include "common-launch.cuh"
+ #include "internal-ops.cuh"
++#include "nano-balance.h"
+ #include "top-k-mask.cuh"
+ 
+ #include <algorithm>
+@@ -224,9 +225,31 @@
+ }
+ 
+ // one block, the list updates are serial
++static __device__ uint32_t nano_now() {
++    uint32_t t;
++    asm volatile("mov.u32 %0, %%globaltimer_lo;" : "=r"(t));
++    return t;
++}
++static __global__ void nano_mark(nano_balance * balance, bool cpu) {
++    const auto dt = nano_now() - balance->start;
++    if (cpu) balance->cpu_done = dt;
++    else balance->gpu_done = dt;
++}
++static nano_balance * balance_for(const ggml_tensor * op) {
++    if (!op || !op->src[7] || op->src[7]->ne[1] != 1 + sizeof(nano_balance)/sizeof(int32_t) ||
++        ggml_nrows(op->src[0]) != 1 || ggml_nelements(op->src[0]) > nano_balance::routes) return nullptr;
++    auto * carry = (int32_t *)op->src[7]->data;
++    return (nano_balance *)(carry + op->src[7]->ne[0]) + op->op_params[GGML_INTERNAL_OP_PARAMS];
++}
++static nano_balance * balance_for_view(const ggml_tensor * rows) {
++    const auto * a = rows ? rows->view_src : nullptr;
++    const char * id = a ? ggml_internal_op_id(a) : nullptr;
++    return id && strcmp(id, "ggml_internal_cache_assign") == 0 ? balance_for(a) : nullptr;
++}
++
+ static __global__ void cache_assign(
+         const int32_t * ids_ptr, int32_t * dst_ptr, int32_t * carry, const cache_state st,
+-        const int il, const int n_ids, const int n_tokens, const uint32_t share_q, const int n_zero) {
++        const int il, const int n_ids, const int n_tokens, const uint32_t share_q, const int n_zero, nano_balance * balance, bool adaptive) {
+     const int32_t * GGML_CUDA_RESTRICT ids = ids_ptr;
+     int32_t       * GGML_CUDA_RESTRICT dst = dst_ptr;
+ 
+@@ -310,6 +333,15 @@
+             carry[il] = (int32_t) (acc & 0xffff);
+             n_keep    = (int) min(acc >> 16, (uint64_t) n);
+         }
++        if (balance) {
++            balance->warm = *st.n_filled == st.n_slots && share_q > 0 && share_q < 65536;
++            if (balance->warm) {
++                if (adaptive) n_keep = nano_choose(*balance, n, n_keep);
++                balance->selected = n_ids;
++                balance->bin = n * 11 + n_keep;
++                balance->start = nano_now();
++            }
++        }
+         if (n_keep > 0) {
+             // the misses with the lowest CRF, all the misses are used at the same clock
+             const float * crf = st.crf + (int64_t) il*st.n_expert;
+@@ -466,7 +498,7 @@
+     if (carry != nullptr) {
+         const int64_t share_q = op->op_params[GGML_INTERNAL_OP_PARAMS + 3];
+         const int64_t n_zero  = op->op_params[GGML_INTERNAL_OP_PARAMS + 4];
+-        if (carry->type != GGML_TYPE_I32 || !ggml_is_contiguous(carry) || ggml_nelements(carry) != st.n_layer ||
++        if (carry->type != GGML_TYPE_I32 || !ggml_is_contiguous(carry) || (carry->ne[0] != st.n_layer || (carry->ne[1] != 1 && carry->ne[1] != 1 + sizeof(nano_balance)/sizeof(int32_t)) || carry->ne[2] != 1 || carry->ne[3] != 1) ||
+                 share_q < 0 || share_q > 65536 || n_zero < 0 || n_zero > 64 || ggml_nrows(ids) > CUDA_CACHE_SHARE_MAX_TOKENS) {
+             return false;
+         }
+@@ -489,7 +521,7 @@
+     ggml_cuda_kernel_launch(cache_assign, launch_params,
+         (const int32_t *) ids->data, (int32_t *) dst->data, carry ? (int32_t *) carry->data : nullptr, st, il,
+         (int) ggml_nelements(ids), (int) ggml_nrows(ids),
+-        (uint32_t) dst->op_params[GGML_INTERNAL_OP_PARAMS + 3], (int) dst->op_params[GGML_INTERNAL_OP_PARAMS + 4]);
++        (uint32_t) dst->op_params[GGML_INTERNAL_OP_PARAMS + 3], (int) dst->op_params[GGML_INTERNAL_OP_PARAMS + 4], balance_for(dst), std::getenv("NANO_BALANCE_FIXED") == nullptr);
+ }
+ 
+ // few blocks: the source is read over the bus, more loads in flight do not make it faster
+@@ -891,7 +923,7 @@
+ 
+ // grid: [rows, chunks of a row]
+ template <bool vec4>
+-static __global__ void host_add(const int32_t * ticket, const int32_t * rows, const float * host_ptr, float * dst_ptr, const int64_t ne0) {
++static __global__ void host_add(const int32_t * ticket, const int32_t * rows, const float * host_ptr, float * dst_ptr, const int64_t ne0, nano_balance * balance) {
+     const float * GGML_CUDA_RESTRICT host = host_ptr;
+     float       * GGML_CUDA_RESTRICT dst  = dst_ptr;
+ 
+@@ -901,6 +933,7 @@
+     const int64_t k = blockIdx.x;
+     const int64_t i = (int64_t) blockIdx.y*blockDim.x + threadIdx.x;
+ 
++    if (balance && k == 0 && i == 0) nano_record(*balance, nano_now());
+     if (ticket[0] == 0 || (rows != nullptr && rows[k] < 0)) {
+         return;
+     }
+@@ -945,6 +978,7 @@
+     const float       * host   = (const float *) ggml_cuda_internal_address(dst, 0);
+     GGML_ASSERT(host != nullptr);
+ 
++    auto * balance = balance_for_view(rows);
+     const bool    vec4 = dst->ne[0] % 4 == 0 && (((uintptr_t) dst->data | (uintptr_t) host) & 15) == 0;
+     const int64_t n    = vec4 ? dst->ne[0]/4 : dst->ne[0];
+ 
+@@ -952,10 +986,10 @@
+     const ggml_cuda_kernel_launch_params launch_params(grid, dim3(CUDA_CACHE_BLOCK_SIZE), 0, ctx.stream());
+     if (vec4) {
+         ggml_cuda_kernel_launch(host_add<true>, launch_params,
+-            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0]);
++            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0], balance);
+     } else {
+         ggml_cuda_kernel_launch(host_add<false>, launch_params,
+-            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0]);
++            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0], balance);
+     }
+ }
+ 
+@@ -1027,6 +1061,14 @@
+     // a node that writes to the arguments of an open call waits for their copy to the host
+     if (!as.calls.empty()) {
+         if (node == nullptr || host_reads_call(as, node)) {
++            if (std::getenv("NANO_BALANCE_TIMING") != nullptr) {
++                for (const auto * call : as.calls) {
++                    if (auto * b = balance_for_view(call->src[0])) {
++                        nano_mark<<<1,1,0,ctx.stream()>>>(b, false);
++                        nano_mark<<<1,1,0,as.streams[CUDA_CACHE_FILL_STREAMS + 1]>>>(b, true);
++                    }
++                }
++            }
+             cache_stream_wait(as, ctx.stream(), as.streams[CUDA_CACHE_FILL_STREAMS + 1]);
+ 
+             // the functions are called before the nodes after this one: such a node may wait for the stream (e.g. a MUL_MAT_ID that reads
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1,4 +1,5 @@
+ #include "llama-moe-cache.h"
++#include "nano-balance.h"
+ 
+ #include "llama-ext.h"
+ #include "llama-graph.h"
+@@ -2081,7 +2082,7 @@
+             ggml_format_name(t, "moe_cache.%d.%s", ig, name);
+         }
+         if (hp.ok) {
+-            g.dev.carry = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_layer);
++            g.dev.carry = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_layer, 1 + sizeof(nano_balance)/sizeof(int32_t));
+             ggml_format_name(g.dev.carry, "moe_cache.%d.carry", ig);
+         }
+         if (!supports_in_graph(g)) {
+@@ -2188,7 +2189,7 @@
+                 for (int32_t il : g.layers) {
+                     carry[il] = (int32_t) layers[il].cpu_acc;
+                 }
+-                ggml_backend_tensor_set(g.dev.carry, carry.data(), 0, ggml_nbytes(g.dev.carry));
++                ggml_backend_tensor_set(g.dev.carry, carry.data(), 0, carry.size()*sizeof(int32_t));
+             }
+ 
+             g.dev.host_newer = false;
+@@ -2237,7 +2238,7 @@
+ 
+         if (g.dev.carry != nullptr) {
+             std::vector<int32_t> carry(layers.size());
+-            ggml_backend_tensor_get(g.dev.carry, carry.data(), 0, ggml_nbytes(g.dev.carry));
++            ggml_backend_tensor_get(g.dev.carry, carry.data(), 0, carry.size()*sizeof(int32_t));
+             for (int32_t il : g.layers) {
+                 layers[il].cpu_acc = (uint32_t) carry[il];
+             }
+@@ -3020,8 +3021,46 @@
+     }
+ };
+ 
++static void (*depth_counters)(void *, uint64_t *);
++static void *depth_cache;
++extern "C" __attribute__((visibility("default"))) void nano_depth_read_counters(uint64_t *out) {
++    if (depth_counters && depth_cache) depth_counters(depth_cache,out);
++}
++
+ llama_moe_cache::llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share) :
+     pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share)) {
++    if (!no_alloc) {
++        depth_cache = pimpl.get();
++        depth_counters = [](void *opaque, uint64_t *out) {
++            auto & c = *static_cast<impl *>(opaque);
++            out[0] = c.stats_small.hits;
++            out[1] = c.stats_small.misses - c.stats_small.cpu;
++            out[2] = c.stats_small.cpu + c.hp.n_cpu.load();
++            out[3] = c.stats_small.bytes;
++            for (auto & g : c.groups) {
++                if (!g.dev.dev_newer) continue;
++                if (g.dev.carry && g.dev.carry->ne[1] > 1) {
++                    const size_t n = g.dev.carry->ne[0];
++                    std::vector<nano_balance> rows(n);
++                    ggml_backend_tensor_get(g.dev.carry, rows.data(), n*sizeof(int32_t), n*sizeof(nano_balance));
++                    for (int32_t il : g.layers) {
++                        const auto & r = rows[il];
++                        fprintf(stderr, "NANO_LAYER %d %u %u %u %u %u %u %u %u\n", il, r.steps, r.hits, r.fills,
++                                r.cpu, r.elapsed_us, r.cpu_us, r.gpu_us, r.wait_us);
++                    }
++                }
++                int64_t v[2] = {};
++                ggml_backend_tensor_get(g.dev.clock, v, g.lru.clock.size()*sizeof(int64_t), sizeof(v));
++                auto hits = v[0] - g.dev.counts[0], fills = v[1] - g.dev.counts[1];
++                out[0] += hits;
++                out[1] += fills;
++                size_t bytes=0;
++                for (auto *t : g.ref) bytes += t->nb[2];
++                out[3] += fills * bytes;
++            }
++        };
++    }
++
+ }
+ 
+ llama_moe_cache::~llama_moe_cache() = default;
+--- /dev/null
++++ b/ggml/src/ggml-cuda/nano-balance.h
+@@ -0,0 +1,58 @@
++#pragma once
++#include <cstdint>
++
++// For an isolated Nano screen with one-token decode and at most ten routes.
++struct nano_balance {
++    static constexpr int routes = 10;
++    uint32_t start, bin, warm, selected;
++    uint32_t cpu_done, gpu_done;
++    uint32_t steps, hits, fills, cpu, elapsed_us, cpu_us, gpu_us, wait_us;
++    uint32_t elapsed[11][11];
++    uint32_t visits[11];
++    uint32_t samples[11][11];
++};
++#ifdef __CUDACC__
++#define NANO_FN __host__ __device__
++#else
++#define NANO_FN
++#endif
++NANO_FN inline int nano_choose(const nano_balance & s, int misses, int default_cpu) {
++    const int low = misses / 2 > 0 ? misses / 2 - 1 : 0;
++    const int high = (misses + 1) / 2 + 1 < misses ? (misses + 1) / 2 + 1 : misses;
++    const uint32_t width = high - low + 1;
++    const auto visits = s.visits[misses];
++    if (visits < 4 * width || visits % 32 == 0) {
++        const uint32_t shift = visits < 4 * width ? visits : visits / 32;
++        return low + shift % width;
++    }
++    uint32_t best = UINT32_MAX;
++    for (int c = low; c <= high; ++c) {
++        const auto t = s.elapsed[misses][c];
++        if (t && t < best) best = t;
++    }
++    if (best == UINT32_MAX) return default_cpu;
++    for (int c = high; c >= low; --c) {
++        const auto t = s.elapsed[misses][c];
++        if (t && t <= best + best / 50) return c;
++    }
++    return default_cpu;
++}
++NANO_FN inline void nano_record(nano_balance & s, uint32_t now) {
++    if (!s.warm) return;
++    const auto ns = now - s.start;
++    if (!ns || ns > 100000000U) return;
++    const unsigned m = s.bin / 11, c = s.bin % 11;
++    ++s.steps;
++    s.hits += s.selected - m;
++    s.fills += m - c;
++    s.cpu += c;
++    s.elapsed_us += ns / 1000;
++    s.gpu_us += s.gpu_done / 1000;
++    s.cpu_us += s.cpu_done / 1000;
++    if (s.cpu_done > s.gpu_done) s.wait_us += (s.cpu_done - s.gpu_done) / 1000;
++    uint32_t & t = s.elapsed[m][c];
++    const uint32_t clipped = t && ns > 2 * t ? 2 * t : ns;
++    t = t ? (7 * t + clipped) / 8 : ns;
++    ++s.samples[m][c];
++    ++s.visits[m];
++}
