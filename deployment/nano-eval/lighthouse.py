@@ -30,6 +30,7 @@ ASSETS = {
 }
 PROMPT = "REQUIREMENTS.mdに従い、同梱のindex.htmlを変更せず、ゲームをindex.jsだけで実装してください。完成後は自身で動作確認し、未検証の箇所も報告してください。"
 LIMIT = 200000
+CONTEXT_LIMIT = 100000
 
 
 def verify():
@@ -104,6 +105,16 @@ def grade(folder, js):
                 failures=[r for r in rows if not r["ok"]])
 
 
+def bound_request(request, remaining):
+    # Count the exact chat template, including tools, before starting inference.
+    count = client.fetch("/v1/responses/input_tokens",request)["input_tokens"]
+    data.require(type(count)==int and 0<count<CONTEXT_LIMIT,"input exceeds 100K")
+    data.require(remaining>0,"generation limit")
+    request["max_output_tokens"] = min(remaining,request.get("max_output_tokens") or remaining,
+                                       CONTEXT_LIMIT-count)
+    return count
+
+
 class Gateway(BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
@@ -123,8 +134,7 @@ class Gateway(BaseHTTPRequestHandler):
         if not server.rows:
             check_input(json.dumps(request,ensure_ascii=False),server.marker)
         remaining = LIMIT-sum(r["generated"] for r in server.rows)
-        data.require(remaining>0,"generation limit")
-        request["max_output_tokens"] = min(remaining,request.get("max_output_tokens") or remaining)
+        expected = bound_request(request,remaining)
         request["timings_per_token"] = True
         started = time.monotonic()
         first = None
@@ -146,7 +156,8 @@ class Gateway(BaseHTTPRequestHandler):
                         usage = final["usage"]
                         cached = usage["input_tokens_details"]["cached_tokens"]
                         inp,generated = usage["input_tokens"],usage["output_tokens"]
-                        data.require(0<=cached<=inp<=100000 and 0<generated<=remaining and
+                        data.require(0<=cached<=inp<=CONTEXT_LIMIT and inp==expected and
+                                     0<generated<=request["max_output_tokens"] and
                                      (server.rows or cached==0),"usage or initial cache")
                         data.require(final["id"] not in {r["id"] for r in server.rows},"duplicate ID")
                         timings = event.get("timings",{})
@@ -201,6 +212,10 @@ def develop(folder,model):
                         os.killpg(proc.pid,signal.SIGKILL)
                         proc.wait()
                         break
+                if server.error or code!=0:
+                    candidate = folder/"work/index.js"
+                    if candidate.is_file() and not candidate.is_symlink():
+                        shutil.copyfile(candidate,sub/"interrupted-index.js")
                 data.require(not server.error and code==0 and server.rows,server.error or f"Codex exit {code}")
                 events = [json.loads(line) for line in (sub/"events.jsonl").read_text().splitlines()]
                 ids = [e["thread_id"] for e in events if e["type"]=="thread.started"]

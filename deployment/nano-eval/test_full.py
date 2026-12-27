@@ -60,6 +60,14 @@ class FullEvaluation(unittest.TestCase):
         store.force = True
         self.assertEqual(store.inspect("sample",[1])[0],"new")
 
+    def test_context_guard(self):
+        request = {"model":"nano-local"}
+        with patch.object(lighthouse.client,"fetch",return_value={"input_tokens":100001}):
+            self.assertRaises(ValueError,lighthouse.bound_request,request,200000)
+        with patch.object(lighthouse.client,"fetch",return_value={"input_tokens":33658}):
+            self.assertEqual(lighthouse.bound_request(request,200000),33658)
+            self.assertEqual(request["max_output_tokens"],66342)
+
     def test_empty_codex_home(self):
         folder = self.root/"trial"
         with patch.object(lighthouse,"ST",self.root), patch.object(lighthouse.subprocess,"run"):
