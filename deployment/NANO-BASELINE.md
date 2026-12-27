@@ -39,9 +39,18 @@ Aの再起動間は256/128位置と8K/65位置で全語彙262144のFP32ロジッ
 
 Bの新規2プロセスは同じ履歴のAと256で128位置、8Kで65位置すべてビット一致。Bの自己比較とA比較は平均KL、P99、NLL差が0、Top1 100%。Bは短文の品質合格候補。逆順の履歴と100Kの結果がそろうまでstableはA。
 
+CとDは再起動間で全保存位置のロジットがビット一致。両構成の初回同士も同一。Aとの比較は下表のとおりで、どちらも品質閾値外。初回生成位置から差がある。BとCでは容量・ubatchが異なるため、B16とC32を追加して原因を分離する。
+
+|入力|平均KL|P99 KL|Top1|平均NLL差|
+|---|---:|---:|---:|---:|
+|256|0.008198|0.076006|96.094%|+0.038751|
+|8192|0.002008|0.041087|98.462%|−0.005177|
+
+CとDの256/512は14.571秒と14.479秒。Decodeは42.635と42.970 tok/s。両構成の生成IDハッシュは一致。15秒目標との差は−0.429秒と−0.521秒。各1回の暫定値。
+
 ## 起動・復旧
 
-Macの start-codex-nano.sh は既定 stable、明示 --profile fastest または --profile legacy、--list-profiles、--status、--list-models、--check、--fans、-C を受け付ける。Codex自身の --profile は -C の後に置く。fastest は暫定D。過去の常用条件対照では6656 MiB・ubatch 16が品質閾値外。stable と legacy は A。Linuxは systemd-run で nano-fast.service を作成。MacセッションごとにSSHで共有ロックを保持し、別のSSHトンネルを127.0.0.1へ張る。切替時は排他ロック、接続、スロット、測定ジョブを確認する。終了後に再実行する。
+Macの start-codex-nano.sh は既定 stable、明示 --profile fastest または --profile legacy、--list-profiles、--status、--list-models、--check、--fans、-C を受け付ける。Codex自身の --profile は -C の後に置く。fastest は暫定D。実Aとの品質比較で閾値外。stable と legacy は A。Linuxは systemd-run で nano-fast.service を作成。MacセッションごとにSSHで共有ロックを保持し、別のSSHトンネルを127.0.0.1へ張る。切替時は排他ロック、接続、スロット、測定ジョブを確認する。終了後に再実行する。
 
 Linuxの ~/project/llm に nano-profiles.py、nano-profiles.json、start-nano-fast.sh を配備する。python3 nano-profiles.py install C は保存済み実測ライブラリをハッシュ照合して nano-mac-rpc/profiles/C に配置する。B、Dも同様。起動時に試験ディレクトリは不要。既存の fast-runtime、linux-baseline.sh、モデルを使用する。既存配備を上書きせず、新しいハッシュは再測定後に登録する。旧スクリプトは start-nano-fast.legacy-27.sh に退避。停止後に旧ファイルを復元できる。
 
