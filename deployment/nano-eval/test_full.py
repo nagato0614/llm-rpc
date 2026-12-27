@@ -10,6 +10,7 @@ import stages
 import reporting
 import lighthouse
 import replay
+import trial
 import environment
 import data
 import lab
@@ -63,6 +64,11 @@ class FullEvaluation(unittest.TestCase):
         self.assertEqual(store.inspect("sample",[1])[0],"rerun")
         store.force = True
         self.assertEqual(store.inspect("sample",[1])[0],"new")
+
+    def test_git_source_from_launcher_directory(self):
+        with patch.object(trial.subprocess,"check_output",return_value=b"source") as command:
+            self.assertEqual(trial.git_source("HEAD","client.py"),b"source")
+            self.assertEqual(command.call_args.args[0][2],str(Path(trial.__file__).resolve().parents[2]))
 
     def test_full_input_answers(self):
         path = self.root/"input"

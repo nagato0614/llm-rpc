@@ -73,6 +73,11 @@ def recount(run,folder):
     return result
 
 
+def git_source(commit,name):
+    repo = Path(__file__).resolve().parents[2]
+    return subprocess.check_output(["git","-C",str(repo),"show",commit+":deployment/nano-eval/"+name])
+
+
 def reusable(root,source,model):
     for path in sorted((root/"runs").glob("*/L5-C-audit.json"),reverse=True):
         prior = json.loads(path.read_text())
@@ -82,12 +87,12 @@ def reusable(root,source,model):
         names = ("client.py","data.py","policy.py","sampler.cpp","probe.cpp","layer_build.py")
         if any(old["code"][n]!=source["code"][n] for n in names):
             continue
-        previous_setup = subprocess.check_output(["git","show",old["commit"]+":deployment/nano-eval/environment.py"])
+        previous_setup = git_source(old["commit"],"environment.py")
         setup = Path(__file__).with_name("environment.py").read_bytes()
         if previous_setup.split(b"def prepare(",1)[0]!=setup.split(b"def prepare(",1)[0]:
             continue
         # Only the handling of the already-completed turn may have changed.
-        code = subprocess.check_output(["git","show",old["commit"]+":deployment/nano-eval/lighthouse.py"])
+        code = git_source(old["commit"],"lighthouse.py")
         current = Path(lighthouse.__file__).read_bytes()
         cutoff = b"                data.require(not server.error and code==0 and server.rows"
         if cutoff not in code or cutoff not in current:
