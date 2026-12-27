@@ -1,6 +1,7 @@
 """Recalculate a generation-limited trial from retained evidence without inference."""
 import json
 import sys
+import subprocess
 from pathlib import Path
 import evaluate
 import re
@@ -70,6 +71,41 @@ def recount(run,folder):
     result["original_stage"] = event
     evaluate.replace(run/"L5-C-audit.json",result)
     return result
+
+
+def reusable(root,source,model):
+    for path in sorted((root/"runs").glob("*/L5-C-audit.json"),reverse=True):
+        prior = json.loads(path.read_text())
+        old = prior["source"]
+        if old["profiles"]!=source["profiles"] or old["status"] or source["status"]:
+            continue
+        names = ("client.py","environment.py","data.py","policy.py","sampler.cpp","probe.cpp","layer_build.py")
+        if any(old["code"][n]!=source["code"][n] for n in names):
+            continue
+        # Only the handling of the already-completed turn may have changed.
+        code = subprocess.check_output(["git","show",old["commit"]+":deployment/nano-eval/lighthouse.py"])
+        current = Path(lighthouse.__file__).read_bytes()
+        cutoff = b"                data.require(not server.error and code==0 and server.rows"
+        if cutoff not in code or cutoff not in current:
+            continue
+        pre = current.split(b"                generated = sum(r[",1)[0]
+        if pre!=code.split(cutoff,1)[0].replace(b"                        break\n                if server.error",b"                        code = 124\n                if server.error"):
+            continue
+        if code.split(cutoff,1)[1]!=current.split(cutoff,1)[1]:
+            continue
+        for folder in (root/"objects").glob("partial-*"):
+            if not (folder/"interrupted/grade.json").exists() or not (folder/"usage.json").exists():
+                continue
+            if data.file_hash(folder/"usage.json")!=prior["files"]["usage.json"]:
+                continue
+            audited = audit(folder)
+            if audited["files"]!=prior["files"]:
+                continue
+            loaded = json.loads((folder/"loaded.json").read_text())
+            if any(str(Path(name).resolve()) not in loaded for name in model["expected"]):
+                continue
+            return prior
+    return None
 
 
 if __name__=="__main__":

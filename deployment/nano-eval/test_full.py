@@ -9,6 +9,7 @@ import policy
 import stages
 import reporting
 import lighthouse
+import replay
 from unittest.mock import patch
 
 
@@ -59,6 +60,18 @@ class FullEvaluation(unittest.TestCase):
         self.assertEqual(store.inspect("sample",[1])[0],"rerun")
         store.force = True
         self.assertEqual(store.inspect("sample",[1])[0],"new")
+
+    def test_replay_hook(self):
+        case = dict(prompt=[1]*512,fixed=[2]*128,prefix=0)
+        def isolated(model,path,fn,hook):
+            return fn(self.root)
+        with patch.object(replay.client,"isolated",side_effect=isolated), \
+             patch.object(replay.client,"complete",return_value=({"cached":0},case["fixed"])) as complete:
+            replay.run(self.root,{},case,"fixed")
+            self.assertEqual(complete.call_args_list[0].kwargs["control"],self.root)
+            self.assertEqual(complete.call_args_list[1].args[-1],self.root)
+            replay.run(self.root,{},case,"natural")
+            self.assertIsNone(complete.call_args_list[2].kwargs["control"])
 
     def test_large_input_timeout(self):
         folder = self.root/"test"

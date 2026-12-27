@@ -57,14 +57,15 @@ def create(folder,model,session):
 def run(folder,model,case,kind):
     ids, fixed, prefix = case["prompt"],case["fixed"],case["prefix"]
     def measure(control):
-        client.complete(ids[:40],128)
+        hook = control if kind=="fixed" else None
+        client.complete(ids[:40],128,control=hook)
         restored = {}
         if prefix:
             state = Path(model["slots"])
             previous = ids[:prefix]
             key = data.digest(dict(identity=model,prefix=client.token_hash(previous),format=1))
             if not (state/(key+".json")).exists():
-                client.complete(previous,1)
+                client.complete(previous,1,control=hook)
                 client.snapshot(state,previous,model,True)
             restored = client.snapshot(state,previous,model,False)
         if kind=="fixed":
@@ -89,9 +90,26 @@ def benchmark(folder,model,source):
             values = []
             for i in range(3):
                 key = data.digest([model,case,kind,i,data.file_hash(Path(__file__)),data.file_hash(Path(client.__file__))])
-                trial, _ = lab.cached(folder,key,lambda path:run(path,model,case,kind))
-                values.append(trial)
+                for attempt in range(3):
+                    try:
+                        trial, _ = lab.cached(folder,key,lambda path:run(path,model,case,kind))
+                    except (OSError,TimeoutError) as error:
+                        if attempt==2:
+                            results[name+"-"+kind] = dict(error=str(error),samples=values)
+                            break
+                    except (ValueError,RuntimeError) as error:
+                        results[name+"-"+kind] = dict(error=str(error),samples=values)
+                        break
+                    else:
+                        values.append(trial)
+                        break
+                if len(values)!=i+1:
+                    break
+            if len(values)!=3:
+                evaluate.replace(folder/"results.json",results)
+                continue
             results[name+"-"+kind] = dict(samples=values,median={k:statistics.median(v[k] for v in values)
                 for k in ("prefill","decode","ttft","e2e","cached","matching_prefix")})
             evaluate.replace(folder/"results.json",results)
+    data.require(all("error" not in item for item in results.values()),"incomplete replay measurements")
     return results

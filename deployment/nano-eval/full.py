@@ -22,6 +22,7 @@ import policy
 import replay
 import reporting
 import stages
+import trial
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path.home()/".local/state/nano-full"
@@ -215,6 +216,13 @@ class Run:
     def agent(self,row):
         model = self.setup_model()
         dependencies = [model,lighthouse.verify(),hashes("lighthouse.py","client.py")]
+        if not self.args.force:
+            prior = trial.reusable(ROOT,self.source,model)
+            if prior:
+                self.summary["agent"] = prior
+                row.update(origin=prior["origin"],key=data.digest(prior["files"]),action="reuse",
+                           reason="生成上限の計数を再集計、ST参考")
+                return 1
         result,info,_ = self.store.get("lighthouse",dependencies,lambda path:lighthouse.develop(path,model))
         row.update(info)
         self.summary["agent"] = result
