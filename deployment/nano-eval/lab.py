@@ -23,6 +23,11 @@ TF = HERE.parent/"design-study/evidence/tf-metrics.py.txt"
 def load(path):
     return json.loads(path.read_text())
 
+def model_for(cfg,models,c,index):
+    if index==0 and c["mode"] in ("quality","function","tool") and cfg and cfg.get("quality_reference"):
+        return cfg["quality_reference"]
+    return models[index]
+
 def key_for(case,config,manifest,repeat,stop):
     physical = {k:v for k,v in case.items() if k not in ("target","metric")}
     if config.get("mock"):
@@ -209,7 +214,8 @@ class Lab:
         self.answers = load(self.data/"answers.json")
         require(digest(self.answers)==self.manifest["answers"],"answers")
         self.models = [cfg["baseline"],cfg["candidate"]]
-        for model in self.models:
+        self.all_models = self.models + ([cfg["quality_reference"]] if cfg.get("quality_reference") else [])
+        for model in self.all_models:
             require(model["model_sha256"]==self.manifest["tokenizer"],"tokenizer")
             for name in ("server","hook","model","libraries","slots"):
                 require(Path(model[name]).is_absolute(),"absolute paths")
@@ -268,7 +274,7 @@ class Lab:
                 size,warm = policy.SETTINGS["warmup"]
                 client.complete(ids[:size],warm,control=control)
                 slots = Path(model["slots"])
-                prefix = restore_prefix(ids)
+                prefix = ids[:-extra] if extra else restore_prefix(ids)
                 if policy.prepare_allowed(n):
                     key = digest(dict(identity=model,prefix=client.token_hash(prefix),format=1))
                     if not (slots/(key+".json")).exists():
@@ -303,7 +309,7 @@ class Lab:
         return result
 
     def sample(self,c,index,repeat,stop=False):
-        model = self.models[index]
+        model = model_for(getattr(self,"cfg",None),self.models,c,index)
         key = key_for(c,model,self.manifest,repeat,stop)
         root = self.root
         if getattr(self,"smoke_control",None) and not (root/key).exists():
@@ -376,7 +382,7 @@ class Lab:
                 break
         decision = policy.decision(c,samples[1])
         row = dict(case=c,artifacts=raw,wall_s=wall,details=details,**decision)
-        if c["mode"]=="restore":
+        if c["mode"]=="restore" and c["metric"]=="decode":
             row["budget_s"] = policy.BUDGET.get(c["n"]) if c["count"]<2048 else None
             row["budget_met"] = max(wall[1])<=row["budget_s"] if row["budget_s"] else None
         if len(samples[0])==len(samples[1])==policy.SETTINGS["repeats"]:

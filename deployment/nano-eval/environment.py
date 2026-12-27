@@ -211,6 +211,7 @@ def model(cfg, root, key, identity, candidate):
 def prepare(cfg,root,stages,identity):
     hw = preflight(cfg,root)
     models = [model(cfg,root,k,identity,i==1) for i,k in enumerate((cfg["reference"],cfg["selected"]))]
+    quality_reference = model(cfg,root,"A",identity,False) if cfg["change"]=="prefill100" and cfg["mode"]=="candidate" else None
     lengths = sorted({c["n"] for level in stages.values() for c in level if c["n"]})
     kinds = sorted({c["kind"] for level in stages.values() for c in level if c["n"]})
     if cfg["diagnostics"] and cfg["mode"]!="quick" and 8192 not in lengths:
@@ -253,7 +254,7 @@ def prepare(cfg,root,stages,identity):
                 (path/"ids").write_bytes(payload)
             data.require((path/"ids").read_bytes()==payload,"layer IDs changed")
             entry["layer_ids_sha256"] = data.file_hash(path/"ids")
-    return hw,dict(baseline=models[0],candidate=models[1],data=str(inputs),results=str(root/"results"),
+    return hw,dict(baseline=models[0],candidate=models[1],quality_reference=quality_reference,data=str(inputs),results=str(root/"results"),
                    calibration=cfg["calibration"])
 
 def capture(model,root,archive):

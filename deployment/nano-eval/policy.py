@@ -9,7 +9,7 @@ DEFAULT = json.loads(Path(__file__).with_name("evaluation.json").read_text())
 SETTINGS = DEFAULT
 E2E = {(n,k):t for n,k,t in DEFAULT["goals"]["e2e"]}
 METRICS = ("decode","prefill","ttft","e2e","work")
-CHANGE = {"kernel":METRICS,"decode":("decode","e2e","work"),"prefill":("prefill","ttft","e2e","work"),
+CHANGE = {"prefill100":("prefill","decode"),"kernel":METRICS,"decode":("decode","e2e","work"),"prefill":("prefill","ttft","e2e","work"),
           "cache":METRICS,"sampling":("decode","ttft","e2e","work"),"long":METRICS}
 BUDGET = {8192:30,100000:60,250000:120,500000:180}
 LAYERS = (4,8,17,22,30,32)
@@ -194,7 +194,34 @@ def trace(spans):
 def prepare_allowed(n):
     return SETTINGS["prepare_missing"] and (n!=500000 or SETTINGS["prepare_500k"])
 
+def prefill100(cfg):
+    result = {0:plan(0,()),1:plan(1,()),2:[],3:[],4:[]}
+    for level in (2,4):
+        if level==4 and cfg["mode"]!="candidate":
+            break
+        for extra in ((512,2048) if level==2 else (128,512,2048)):
+            histories = [8192,60000]
+            if level==4:
+                histories.append(100000-extra)
+            for history in histories:
+                result[level].append(case("restore",history+extra,1,extra,"prefill",250))
+        if level==4:
+            for n in (512,2048,8192,100000):
+                result[level].append(case("cold",n,1,metric="prefill",target=250))
+        result[level].append(case("restore",100000 if level==4 else 60000,2049,34,"decode",40))
+    if cfg["mode"]=="baseline":
+        return result
+    result[3] = [case("quality",n,1024) for n in (256,8192,100000)]
+    result[3].extend(case("function",8192,512,kind=k) for k in ("search","agent","code","jp","game"))
+    if cfg["tool_check"]:
+        result[3].append(case("tool",0,128))
+    require(all(c["n"]<=100000 and c["extra"]<c["n"] for rows in result.values()
+                for c in rows if c["n"]),"prefill100 limit")
+    return result
+
 def stages(cfg):
+    if cfg["change"]=="prefill100":
+        return prefill100(cfg)
     """Plan the physical requests. Stages are gated independently at execution."""
     mode,change = cfg["mode"],cfg["change"]
     metrics = list(METRICS) if cfg["target"]=="all" else [cfg["target"]] if cfg["target"]!="quality" else []

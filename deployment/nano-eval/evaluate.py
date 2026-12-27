@@ -87,7 +87,7 @@ def options(argv):
         data.require(cfg["target"]!="quality" or cfg["through"]=="L3","quality requires L3")
     data.require(type(cfg["repeats"])==int and cfg["repeats"]>=3 and cfg["repeats"]%2==1,"odd repeats >=3")
     data.require(all(type(v)==int and v>0 for v in cfg["short_counts"]+cfg["quality_counts"]+cfg["decode_counts"]),"counts")
-    data.require(cfg["lengths"]==list(data.LENGTHS),"invalid lengths")
+    data.require(cfg["lengths"]==list(data.LENGTHS) or (cfg["change"]=="prefill100" and cfg["lengths"]==list(data.LENGTHS[:3])),"invalid lengths")
     data.require(all(n+k<=534528 for n,k in zip(cfg["lengths"],cfg["short_counts"])),"context")
     data.require(all(math.isfinite(x) and x>=0 for x in cfg["quality"].values()),"quality limits")
     data.require(type(cfg["retry"])==type(cfg["port"])==int,"integer retry and port")
@@ -103,7 +103,20 @@ def options(argv):
     for name,spec in cfg["profile_overrides"].items():
         data.require(name not in environment.PROFILE["config"] and set(spec)=={"cache","ubatch","base"}
                      and spec["base"] in "ABCD" and spec["cache"]>0 and spec["ubatch"]>0,"profile override")
-    data.require(cfg["reference"]=="A" and cfg["selected"] in (environment.PROFILE["config"].keys() | cfg["profile_overrides"].keys()),"profile")
+    if cfg["change"]=="prefill100":
+        data.require(cfg["quality"]==policy.DEFAULT["quality"] and cfg["cutoff"]==policy.DEFAULT["cutoff"],"fixed quality and cutoffs")
+        data.require(cfg["mode"] in ("candidate","baseline") and cfg["target"]=="all"
+                     and cfg["profile"]=="B" and cfg["selected"]=="B" and cfg["prepare_missing"]
+                     and not cfg["diagnostics"],"prefill100 requires B, all, baseline or candidate")
+        data.require(cfg["mode"]=="baseline" or cfg["build"] or args.mock or args.dry_run or args.explain,
+                     "prefill100 candidate requires build")
+        cfg["reference"] = "B"
+        cfg["lengths"] = cfg["lengths"][:3]
+        cfg["quality_counts"] = [1024]*3
+        cfg["short_counts"] = cfg["short_counts"][:3]
+        cfg["goals"]["e2e"] = []
+        cfg["root"] = str(Path(cfg["root"])/"prefill100")
+    data.require(cfg["reference"]==("B" if cfg["change"]=="prefill100" else "A") and cfg["selected"] in (environment.PROFILE["config"].keys() | cfg["profile_overrides"].keys()),"profile")
     data.require(cfg["mode"]!="candidate" or cfg["selected"]!="A" or cfg["build"] or args.mock or args.status or args.dry_run or args.explain or args.candidates,
                  "candidate requires a distinct profile or build")
     cfg["mock"] = args.mock
@@ -171,7 +184,7 @@ class Session:
         self.checkpoint(self.current)
 
     def sample(self,case,index,repeat,stop=False):
-        model = self.lab.models[index]
+        model = lab.model_for(self.lab.cfg,self.lab.models,case,index) if self.cfg["change"]=="prefill100" else self.lab.models[index]
         key = lab.key_for(case,model,self.lab.manifest,repeat,stop)
         path = self.lab.root/key
         self.current = dict(case=case,side=index,repeat=repeat,cache_key=key)
@@ -259,6 +272,15 @@ class Session:
                 continue
             metric = c["metric"]
             reason = None
+            if cfg["change"]=="prefill100" and level>=2:
+                if not micro:
+                    reason = "L0/L1 incomplete"
+                elif stopped:
+                    reason = "candidate cutoff"
+                elif level>=3 and not quality:
+                    reason = "quality gate"
+                elif candidate and level>=3 and not eligible:
+                    reason = "no improvement"
             if level==3 and candidate and metric is None and c["n"]==500000 and not eligible and cfg["target"]!="quality":
                 reason = "no candidate series eligible"
             if level==3 and not quality and candidate and cutoff["quality"]:
@@ -312,6 +334,8 @@ class Session:
                     stopped[metric] = "median target mathematically unreachable"
                     row.update(status="CUTOFF",reason=stopped[metric])
                 elif level==4 and not result["passed"]:
+                    if cfg["change"]=="prefill100":
+                        stopped[metric] = "absolute target"
                     row.update(status="FAILED",reason="absolute target")
                 elif level==2:
                     evidence.append(result)
@@ -322,6 +346,11 @@ class Session:
                     if metric in stopped:
                         row.update(status="CUTOFF",reason=stopped[metric])
                     if candidate:
+                        if cfg["change"]=="prefill100":
+                            if len(evidence)==len(self.stages[2]) and not stopped:
+                                eligible = {"decode","prefill"}
+                            self.checkpoint()
+                            continue
                         measured = policy.measured_calibration(evidence)
                         if measured:
                             calibration.update(measured)
@@ -425,7 +454,7 @@ def interrupted(*_):
 def explain(cfg, stages):
     mode = cfg["mode"]
     target = "workload" if cfg["target"]=="work" else cfg["target"]
-    print(f"評価計画  {mode} / {target} / {cfg['profile']} → {cfg['selected']}（対照 A）")
+    print(f"評価計画  {mode} / {target} / {cfg['profile']} → {cfg['selected']}（対照 {cfg['reference']}）")
     print("計画のみ。サーバー起動・測定・状態変更なし。実行状況は --status で確認。")
     print("実行時は環境確認、必要なビルド、入力準備、試験、集計、専用サーバー停止の順。")
     if cfg["mock"]:
@@ -442,15 +471,17 @@ def explain(cfg, stages):
             print("L1 指定した層再生アダプタを検査。合格は実行結果次第です。")
         else:
             print("L1 KV・MoE状態を復元し、単独の層グラフで代表層の出力とExpert選択を照合。")
-    if mode=="baseline":
+    if cfg["change"]=="prefill100":
+        print("性能はB対照、品質はA対照。復元後の追加分を測定。入力上限100K。")
+    elif mode=="baseline":
         print("baseline は250Kまで。性能目標未達や品質違反でも必要な測定を続け、500KとL4は保留。")
-    if mode=="candidate":
+    if mode=="candidate" and cfg["change"]!="prefill100":
         print("候補は指標別に劣化・測定ノイズ・短縮試験の校正を判定。品質違反時は正式評価を停止。")
         if cfg["change"]=="long":
             print("長文専用の変更は8Kだけで打ち切りません。")
     if stages[4]:
         print("L4 はL0・L1・品質などの条件を満たした場合のみ実行。")
-        if mode=="candidate":
+        if mode=="candidate" and cfg["change"]!="prefill100":
             print("校正設定のない指標は正式評価に進めません。")
             if any(c["metric"]=="decode" for c in stages[4]):
                 print(f"Decode 移行条件は500K復元後の2048生成、{cfg['repeats']}回中央値 {cfg['goals']['decode']} tok/s以上。")
@@ -569,6 +600,8 @@ def main(argv=None):
                     session.checkpoint(dict(phase="capture",side=key))
                     environment.capture(config[key],root,Path(cfg["archive"]).expanduser())
             session.state["models"] = {key:config[key] for key in ("baseline","candidate")}
+            if config.get("quality_reference"):
+                session.state["models"]["quality_reference"] = config["quality_reference"]
             runner = lab.Lab(config)
         session.attach(runner)
         code = session.pipeline()
@@ -585,7 +618,7 @@ def main(argv=None):
             data.require(summary["mock"] and formal and all(r["status"]=="PASSED" for r in formal),"synthetic L4")
             session.state["synthetic_l4"] = dict(count=len(formal),report=summary["report"],status=summary["status"])
             data.require(environment.source()==identity,"source changed during acceptance")
-            data.require(all(data.file_hash(p)==v for model in runner.models for p,v in model["artifacts"].items()
+            data.require(all(data.file_hash(p)==v for model in runner.all_models for p,v in model["artifacts"].items()
                              if p!=model["model"]),"build changed during acceptance")
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
