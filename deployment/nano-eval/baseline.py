@@ -8,6 +8,7 @@ import fcntl
 
 import client
 import data
+import policy
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2] if (HERE.parents[2]/"logs").exists() else HERE.parents[3]
@@ -41,8 +42,7 @@ def compare(ref, trial):
     result = METRIC["compare"](ref,trial)
     s = result["summary"]
     s["nll_delta"] = math.log(s["ppl_trial"]/s["ppl_ref"])
-    s["pass"] = (s["kl_mean"]<=.001 and s["kl_p99"]<=.01 and s["top1_mean"]>=.99
-                 and s["nll_delta"]<=.01 and not s["new_nonfinite"])
+    s["pass"] = policy.quality_pass(result["rows"])["passed"] and not s["new_nonfinite"]
     s["first_change"] = next((r["step"] for r in result["rows"] if r["max_logit_abs"]),None)
     return s
 

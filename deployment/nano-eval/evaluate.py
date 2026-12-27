@@ -1,0 +1,432 @@
+"""Single entry point for isolated Nano evaluation. Production services are never stopped."""
+import argparse
+import csv
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import client
+import data
+import environment
+import lab
+import policy
+
+HERE = Path(__file__).resolve().parent
+EXIT = {"PASSED":0,"FAILED":10,"QUALITY_FAILED":11,"CUTOFF":12,"INVALID":20,
+        "INTERRUPTED":21,"INCONCLUSIVE":22,"BUSY":23}
+MODES = ("quick","baseline","candidate","full")
+TARGETS = ("all","decode","prefill","ttft","e2e","workload","quality")
+PROFILES = ("stable","fastest","legacy","A","B","C","D")
+
+def merge(base,changes):
+    for key,value in changes.items():
+        data.require(key in base,"unknown setting "+key)
+        if isinstance(base[key],dict) and key not in ("calibration","profile_overrides"):
+            merge(base[key],value)
+        else:
+            base[key] = value
+
+def options(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode",choices=MODES)
+    parser.add_argument("--target",choices=TARGETS)
+    parser.add_argument("--profile",choices=PROFILES)
+    parser.add_argument("--config",type=Path)
+    parser.add_argument("--change",choices=policy.CHANGE)
+    parser.add_argument("--resume",action="store_true")
+    parser.add_argument("--status",action="store_true")
+    parser.add_argument("--dry-run",action="store_true")
+    parser.add_argument("--mock",action="store_true",help="synthetic fixtures and local HTTP server")
+    parser.add_argument("--foreground",action="store_true",help="run in this terminal")
+    args = parser.parse_args(argv)
+    if args.resume and not any(getattr(args,k) for k in ("mode","profile","target","change")):
+        base = json.loads(json.dumps(policy.DEFAULT))
+        if args.config:
+            merge(base,lab.load(args.config))
+        root = Path(base["root"]).expanduser()
+        if args.mock:
+            root = root/"mock"
+        if (root/"status.json").exists():
+            previous = lab.load(root/"status.json")["settings"]
+            for k in ("mode","profile","target","change"):
+                value = previous[k]
+                setattr(args,k,"workload" if value=="work" else value)
+    cfg = json.loads(json.dumps(policy.DEFAULT))
+    if args.config:
+        merge(cfg,lab.load(args.config))
+    for field in ("mode","target","profile","change"):
+        if getattr(args,field):
+            cfg[field] = getattr(args,field)
+    data.require(cfg["mode"] in MODES and cfg["target"] in TARGETS and cfg["profile"] in PROFILES,"settings")
+    data.require(cfg["change"] in policy.CHANGE,"change")
+    data.require(type(cfg["repeats"])==int and cfg["repeats"]>=3 and cfg["repeats"]%2==1,"odd repeats >=3")
+    data.require(all(type(v)==int and v>0 for v in cfg["short_counts"]+cfg["quality_counts"]+cfg["decode_counts"]),"counts")
+    data.require(cfg["lengths"]==list(data.LENGTHS),"invalid lengths")
+    data.require(all(n+k<=534528 for n,k in zip(cfg["lengths"],cfg["short_counts"])),"context")
+    data.require(all(math.isfinite(x) and x>=0 for x in cfg["quality"].values()),"quality limits")
+    data.require(0<=cfg["retry"]<=3 and 1024<=cfg["port"]<=65535,"retry or port")
+    data.require(all(v>0 and math.isfinite(v) for v in cfg["timeout"].values()),"timeouts")
+    data.require(cfg["cutoff"]["windows"]>=1 and cfg["cutoff"]["window"]>=1,"windows")
+    data.require(cfg["cutoff"]["noise_factor"]>=0 and cfg["cutoff"]["calibration_error"]>=0,"noise")
+    data.require(len(cfg["lengths"])==len(cfg["quality_counts"])==len(cfg["short_counts"]),"length settings")
+    cfg["target"] = "work" if cfg["target"]=="workload" else cfg["target"]
+    cfg["selected"] = cfg["candidate"] or environment.PROFILE.get(cfg["profile"],cfg["profile"])
+    for name,spec in cfg["profile_overrides"].items():
+        data.require(name not in environment.PROFILE["config"] and set(spec)=={"cache","ubatch","base"}
+                     and spec["base"] in "ABCD" and spec["cache"]>0 and spec["ubatch"]>0,"profile override")
+    data.require(cfg["reference"]=="A" and cfg["selected"] in (environment.PROFILE["config"].keys() | cfg["profile_overrides"].keys()),"profile")
+    data.require(cfg["mode"]!="candidate" or cfg["selected"]!="A" or cfg["build"] or args.mock or args.status or args.dry_run,
+                 "candidate requires a distinct profile or build")
+    cfg["mock"] = args.mock
+    if args.mock:
+        cfg["root"] = str(Path(cfg["root"])/"mock")
+    policy.configure(cfg)
+    return args,cfg
+
+def replace(path,obj):
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as stream:
+        stream.write(json.dumps(obj,ensure_ascii=False,allow_nan=False,indent=2).encode())
+    Path(stream.name).replace(path)
+
+def status(root):
+    path = root/"status.json"
+    if not path.exists():
+        print("No evaluation")
+        return
+    state = lab.load(path)
+    if state["status"]=="RUNNING":
+        try:
+            os.kill(state["pid"],0)
+        except ProcessLookupError:
+            state["status"] = "INTERRUPTED"
+        state["elapsed_s"] = round(time.time()-state["start"],2)
+    print(json.dumps(state,ensure_ascii=False,indent=2))
+
+def rows_for(stages):
+    return [dict(level=n,case=c,status="PENDING") for n,group in stages.items() for c in group]
+
+class Session:
+    def __init__(self,root,cfg,stages,identity,resume=False):
+        self.root,self.cfg,self.stages = root,cfg,stages
+        self.rows = rows_for(stages)
+        self.started = time.time()
+        self.reused = self.completed = 0
+        self.identity = data.digest([cfg,identity])
+        self.path = root/"runs"/self.identity
+        self.path.mkdir(parents=True,exist_ok=True)
+        self.state = dict(status="RUNNING",pid=os.getpid(),start=self.started,identity=self.identity,
+                          mode=cfg["mode"],mock=cfg["mock"],profile=cfg["selected"],target=cfg["target"],
+                          source=identity,settings=cfg,report=str(self.path/"report.json"))
+        self.resume = resume
+        self.last_progress = 0
+        self.current = None
+        self.checkpoint()
+
+    def checkpoint(self,current=None):
+        finished = sum(r["status"] not in ("PENDING","RUNNING") for r in self.rows)
+        remaining = len(self.rows)-finished
+        elapsed = time.time()-self.started
+        self.state.update(current=current,completed=finished,remaining=remaining,elapsed_s=round(elapsed,2),
+                          eta_s=round(elapsed*remaining/finished,2) if finished else None,
+                          reused=self.reused,attempts=self.completed)
+        replace(self.path/"state.json",dict(**self.state,rows=self.rows))
+        replace(self.root/"status.json",self.state)
+
+    def progress(self,event):
+        now = time.monotonic()
+        if now-self.last_progress<2 or not self.current:
+            return
+        self.last_progress = now
+        self.current.update(processed=event.get("prompt_progress",{}).get("processed"),
+                            generated=event.get("tokens_predicted"))
+        self.checkpoint(self.current)
+
+    def sample(self,case,index,repeat,stop=False):
+        model = self.lab.models[index]
+        key = lab.key_for(case,model,self.lab.manifest,repeat,stop)
+        path = self.lab.root/key
+        self.current = dict(case=case,side=index,repeat=repeat,cache_key=key)
+        self.checkpoint(self.current)
+        if path.exists():
+            self.reused+=1
+        for attempt in range(self.cfg["retry"]+1):
+            try:
+                value = self.original(case,index,repeat,stop)
+                self.completed+=1
+                return value
+            except (TimeoutError,ConnectionResetError,ConnectionRefusedError) as error:
+                self.state.setdefault("retries",[]).append(dict(case=case,reason=str(error),attempt=attempt))
+                if attempt==self.cfg["retry"]:
+                    raise
+                time.sleep(1)
+        raise RuntimeError("retry limit")
+
+    def attach(self,runner):
+        self.lab = runner
+        client._progress = self.progress
+        self.original = runner.sample
+        runner.sample = self.sample
+
+    def measure(self,row):
+        c,level = row["case"],row["level"]
+        if level<2:
+            results = [self.lab.sample(c,i,0)[0] for i in (0,1)]
+            return dict(passed=all(r["passed"] for r in results),details=results)
+        if level==3:
+            return self.lab.quality(c)
+        stop = self.cfg["mode"]=="candidate" and c["metric"]=="decode"
+        try:
+            return self.lab.paired(c,level,stop)
+        except client.SlowDecode as error:
+            return dict(stopped=str(error),windows=error.windows,passed=False)
+
+    def pipeline(self):
+        cfg = self.cfg
+        candidate = cfg["mode"]=="candidate"
+        cutoff = cfg["cutoff"]
+        stopped = {}
+        quality = True
+        micro = True
+        eligible = set()
+        evidence = []
+        calibration = {k:policy.reliability(v) for k,v in cfg["calibration"].items()}
+        self.state["calibration"] = calibration
+        self.state["calibration_source"] = "configuration" if calibration else "missing"
+        for row in self.rows:
+            c,level = row["case"],row["level"]
+            metric = c["metric"]
+            reason = None
+            if level==3 and candidate and metric is None and c["n"]==500000 and not eligible and cfg["target"]!="quality":
+                reason = "no candidate series eligible"
+            if level==3 and not quality and candidate and cutoff["quality"]:
+                reason = "quality gate"
+            if level==2 and metric in stopped:
+                reason = stopped[metric]
+            if level==4:
+                if not micro:
+                    reason = "L0/L1 incomplete"
+                elif not quality and cutoff["quality"]:
+                    reason = "quality gate"
+                elif metric in stopped:
+                    reason = stopped[metric]
+                elif candidate and metric not in eligible:
+                    reason = "no calibrated improvement"
+            if reason:
+                row.update(status="SKIPPED",reason=reason)
+                self.checkpoint()
+                continue
+            row["status"] = "RUNNING"
+            self.checkpoint(c)
+            started = time.monotonic()
+            if level<2 and cfg["mode"]=="quick" and not cfg["mock"]:
+                result = dict(passed=False,missing=["quick mode excludes model capture"])
+            elif c["mode"]=="restore" and not cfg["mock"] and not policy.prepare_allowed(c["n"]) and not self.snapshot_available(c):
+                result = dict(passed=False,missing=["compatible KV"])
+            else:
+                result = self.measure(row)
+            row.update(result=result,duration_s=time.monotonic()-started,status="PASSED")
+            if result.get("missing") or result.get("inconclusive"):
+                row.update(status="INCONCLUSIVE",reason="missing evidence or unstable reference")
+                if level<2:
+                    micro = False
+                    if cfg["mode"]=="quick":
+                        row.update(status="SKIPPED",reason="quick mode excludes model capture")
+                elif level==3:
+                    quality = False
+                elif candidate and c["n"]==500000:
+                    stopped[metric] = "missing compatible state"
+            elif level<2 and not result["passed"]:
+                micro = False
+                row.update(status="INCONCLUSIVE",reason="partial coverage")
+            elif level==3 and not result["passed"]:
+                quality = False
+                row.update(status="FAILED",reason="quality threshold")
+            elif level in (2,4):
+                if result.get("stopped"):
+                    stopped[metric] = result["stopped"]
+                    row.update(status="CUTOFF",reason=result["stopped"])
+                elif level==4 and result["impossible"] and cutoff["impossible"] and len(result["samples"])<cfg["repeats"]:
+                    stopped[metric] = "median target mathematically unreachable"
+                    row.update(status="CUTOFF",reason=stopped[metric])
+                elif level==4 and not result["passed"]:
+                    row.update(status="FAILED",reason="absolute target")
+                elif level==2:
+                    evidence.append(result)
+                    if candidate and result.get("regression") and cutoff["regression"] and (cfg["change"]!="long" or c["n"]>=100000):
+                        stopped[metric] = "regression beyond noise"
+                    elif candidate and not result.get("improved") and cutoff["noise"] and cfg["change"]!="long" and c["n"]>=8192 and metric!="decode":
+                        stopped[metric] = "within measurement noise"
+                    if metric in stopped:
+                        row.update(status="CUTOFF",reason=stopped[metric])
+                    eligible = set(policy.promote(evidence,calibration))
+            self.checkpoint()
+        self.state.update(eligible=sorted(eligible),quality_passed=quality,micro_complete=micro,
+                          performance={m:all(r["status"]=="PASSED" for r in self.rows if r["level"]==4 and r["case"]["metric"]==m)
+                                       for m in {c["metric"] for c in self.stages[4]}},
+                          formal=bool(self.stages[4]),adoption=False)
+        self.state["adoption"] = bool(not cfg["mock"] and micro and quality and self.state["performance"]
+                                     and all(self.state["performance"].values())
+                                     and not any(r.get("result",{}).get("regression") for r in self.rows))
+        if any(r["level"]==3 and r["status"]=="INCONCLUSIVE" for r in self.rows):
+            return "INCONCLUSIVE"
+        if not quality:
+            return "QUALITY_FAILED"
+        if any(r["status"]=="FAILED" for r in self.rows):
+            return "FAILED"
+        if any(r["status"]=="CUTOFF" for r in self.rows):
+            return "CUTOFF"
+        if any(r["status"]=="INCONCLUSIVE" for r in self.rows):
+            return "INCONCLUSIVE"
+        if self.stages[4] and any(r["status"]=="SKIPPED" for r in self.rows):
+            return "CUTOFF"
+        return "PASSED"
+
+    def snapshot_available(self,c):
+        ids = self.lab.read(f"archive-{c['n']}")["prompt"]
+        for m in self.lab.models:
+            key = data.digest(dict(identity=m,prefix=data.token_hash(ids),format=1))
+            if not (Path(m["slots"])/(key+".json")).is_file():
+                return False
+        return True
+
+    def finish(self,code,reason=None):
+        for row in self.rows:
+            if row["status"]=="RUNNING":
+                row.update(status=code,reason=reason)
+            elif row["status"]=="PENDING":
+                row.update(status="SKIPPED",reason=reason or "not run")
+        if not reason and code!="PASSED":
+            reason = next((r.get("reason") for r in self.rows if r.get("reason")),None)
+        self.state.update(status=code,reason=reason,exit=EXIT[code])
+        self.state["measurement_type"] = "synthetic" if self.cfg["mock"] else "measured"
+        self.state["thresholds"] = {k:self.cfg[k] for k in ("quality","goals","cutoff")}
+        self.state["bottlenecks"] = []
+        for row in self.rows:
+            result = row.get("result",{})
+            for trial in result.get("details",[[],[]])[1]:
+                if "prefill_s" not in trial or not trial.get("e2e"):
+                    continue
+                pre = trial["prefill_s"]
+                dec = trial["decode_s"]
+                total = trial["e2e"]
+                self.state["bottlenecks"].append(dict(case=row["case"],prefill_share=pre/total,
+                    decode_share=dec/total,largest="prefill" if pre>dec else "decode",
+                    prefill_gap_s=pre-trial["prefill_target_s"],
+                    decode_gap_ms=trial["decode_gap_ms"],theoretical_limit_s=max(pre,dec)))
+        self.state["unmeasured"] = [r["case"] for r in self.rows if r["status"] in ("SKIPPED","INCONCLUSIVE","INVALID","INTERRUPTED")]
+        if not self.stages[4]:
+            self.state["deferred"] = ["L4","500K"] if self.cfg["mode"] in ("quick","baseline") else []
+        self.checkpoint()
+        report = dict(**self.state,rows=self.rows)
+        replace(self.path/"report.json",report)
+        columns = ["level","mode","metric","n","count","status","median","reference","minimum","maximum","spread",
+                   "noise","target","gap","duration_s","reason"]
+        with (self.path/"report.csv").open("w") as stream:
+            writer = csv.DictWriter(stream,fieldnames=columns,extrasaction="ignore")
+            writer.writeheader()
+            for row in self.rows:
+                writer.writerow({**row["case"],**row.get("result",{}),**row})
+        lines = ["# Nano evaluation",f"{code} / {self.cfg['mode']} / {self.cfg['selected']}",
+                 "Synthetic exercise" if self.cfg["mock"] else "Isolated measurements",
+                 f"Elapsed {self.state['elapsed_s']} s / reused {self.reused}",
+                 "|Stage|Case|Metric|Input|Output|Status|Median|Target|Gap|Reason|",
+                 "|---|---|---|---:|---:|---|---:|---:|---:|---|"]
+        for row in self.rows:
+            c,r = row["case"],row.get("result",{})
+            fields = [row["level"],c["mode"],c["metric"],c["n"],c["count"],row["status"],
+                      r.get("median"),c["target"],r.get("gap"),row.get("reason")]
+            lines.append("|"+"|".join("" if v is None else str(v) for v in fields)+"|")
+        lines.extend(["","## Quality","|Input|Comparison|Mean KL|P99 KL|Top1|NLL delta|Pass|",
+                      "|---:|---|---:|---:|---:|---:|---|"])
+        for row in self.rows:
+            for name,s in zip(("A repeat","candidate repeat","A vs candidate"),row.get("result",{}).get("scores",[])):
+                fields = [row["case"]["n"],name,s["kl"],s["p99"],s["top1"],s["nll"],s["passed"]]
+                lines.append("|"+"|".join(map(str,fields))+"|")
+        lines.extend(["","## Decision",f"Quality {self.state.get('quality_passed')}",
+                      f"Performance {self.state.get('performance')}",f"Adoption {self.state.get('adoption')}",
+                      f"Deferred {self.state.get('deferred',[])}",f"Reason {reason or ''}"])
+        (self.path/"report.md").write_text("\n".join(lines)+"\n")
+        print(self.path/"report.json")
+        return EXIT[code]
+
+def interrupted(*_):
+    raise InterruptedError("signal")
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    args,cfg = options(argv)
+    root = Path(cfg["root"]).expanduser().resolve()
+    if args.status:
+        status(root)
+        return 0
+    stages = policy.stages(cfg)
+    if args.dry_run:
+        notes = []
+        if cfg["mode"]=="candidate" and cfg["selected"]=="A" and not cfg["build"]:
+            notes.append("Choose a candidate profile or source before execution")
+        if not cfg["layer_adapter"]:
+            notes.append("Native layer taps do not qualify L1 for formal runs")
+        print(json.dumps(dict(settings=cfg,stages=stages,source=environment.source(),notes=notes),indent=2,ensure_ascii=False))
+        return 0
+    if not args.mock and not args.foreground:
+        data.require(sys.platform=="linux","use Linux or Mac SSH launcher")
+        subprocess.run(["systemd-run","--user","--collect","--unit=nano-evaluate","--property=KillMode=mixed","--property=TimeoutStopSec=60",
+                        "--working-directory="+str(Path.cwd()),sys.executable,str(Path(__file__).resolve()),
+                        *argv,"--foreground"],check=True)
+        return 0
+    root.mkdir(parents=True,exist_ok=True,mode=0o700)
+    lock = (root/"evaluation.lock").open("a")
+    try:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return EXIT["BUSY"]
+    identity = environment.source()
+    if args.resume and (root/"status.json").exists():
+        previous = lab.load(root/"status.json")
+        if previous["identity"]!=data.digest([cfg,identity]):
+            lock.close()
+            raise ValueError("resume identity changed")
+    session = Session(root,cfg,stages,identity,args.resume)
+    session.state["profile_definition"] = cfg["profile_overrides"].get(cfg["selected"],environment.PROFILE["config"].get(cfg["selected"]))
+    for sig in (signal.SIGINT,signal.SIGTERM):
+        signal.signal(sig,interrupted)
+    try:
+        if args.mock:
+            import simulation
+            runner = simulation.prepare(session)
+        else:
+            hw,config = environment.prepare(cfg,root,stages,identity)
+            session.state["hardware"] = hw
+            config["verified_model"] = True
+            for key in ("baseline","candidate"):
+                if cfg["mode"]!="quick":
+                    environment.capture(config[key],root,Path(cfg["archive"]).expanduser())
+            session.state["models"] = {key:config[key] for key in ("baseline","candidate")}
+            runner = lab.Lab(config)
+        session.attach(runner)
+        code = session.pipeline()
+        if cfg["diagnostics"] and not cfg["mock"] and cfg["mode"]!="quick":
+            session.state["diagnostics"] = [runner.diagnose(i) for i in (0,1)]
+        return session.finish(code)
+    except (InterruptedError,KeyboardInterrupt) as error:
+        return session.finish("INTERRUPTED",str(error))
+    except Exception as error:
+        return session.finish("INVALID",f"{type(error).__name__}: {error}")
+    finally:
+        client._progress = None
+        lock.close()
+
+if __name__=="__main__":
+    try:
+        sys.exit(main())
+    except (ValueError,OSError,subprocess.SubprocessError) as error:
+        print(error,file=sys.stderr)
+        sys.exit(EXIT["INVALID"])

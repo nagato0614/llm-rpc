@@ -13,6 +13,8 @@ The existing runtime scripts run from the sibling `scripts/` directory outside t
 
 The consolidated experiment report is [RESULT.md](../RESULT.md) at the repository root. Earlier detailed reports are retained here as historical records.
 
+[Nano評価の単一コマンド](nano-eval/EVALUATION.md) は評価専用サーバーと独立した保存先を使います。
+
 For Linux-only inference, run `~/project/llm/start-nano-fast.sh` on Linux or launch Codex on the Mac with `~/project/llm/start-codex-nano.sh`. The Mac launcher starts the Linux service over SSH. See [Nano decode performance](DECODE-PERFORMANCE.md) for installation, measurements and usage.
 
 ## 生成速度のモニター

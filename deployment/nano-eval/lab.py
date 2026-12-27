@@ -9,6 +9,7 @@ import runpy
 import subprocess
 import tempfile
 import traceback
+import sys
 from pathlib import Path
 
 import client
@@ -23,7 +24,9 @@ def load(path):
 
 def key_for(case,config,manifest,repeat,stop):
     physical = {k:v for k,v in case.items() if k not in ("target","metric")}
-    return digest([physical,config,manifest,repeat,stop,
+    if config.get("mock"):
+        physical.update(metric=case["metric"],target=case["target"])
+    return digest([physical,config,manifest,repeat,stop,policy.SETTINGS,
                    [file_hash(p) for p in sorted(HERE.glob("*.py"))]+[file_hash(TF)]])
 
 def cached(root,key,run):
@@ -50,7 +53,7 @@ def native(config, mode, folder):
         if name!="skip":
             require(file_hash(capture/name)==config["capture_files"][name],"capture payload")
     with (folder/"backend.log").open("x") as log:
-        result = subprocess.run([config["micro"],"replay",str(capture)],stdout=subprocess.PIPE,
+        result = subprocess.run([config["micro"],"replay",str(capture)],timeout=policy.SETTINGS["timeout"]["probe"],env=dict(os.environ,LD_LIBRARY_PATH=config["libraries"]),stdout=subprocess.PIPE,
                                 stderr=log,text=True,check=True)
     rows = []
     for line in result.stdout.splitlines():
@@ -72,6 +75,22 @@ def native(config, mode, folder):
 def micro(config, case, folder):
     mode = case["mode"]
     runner = config["micro"]
+    if mode=="layer" and config.get("native_probe") and not config.get("layer_adapter"):
+        env = dict(os.environ,LD_LIBRARY_PATH=config["libraries"],**config.get("features",{}),**config.get("probe_env",{}))
+        with (folder/"backend.log").open("x") as log:
+            result = subprocess.run([runner,"layers",config["model"],str(Path(config["capture"])/"ids"),str(folder)],
+                                    env=env,stdout=subprocess.PIPE,stderr=log,text=True,check=True,
+                                    timeout=policy.SETTINGS["timeout"]["probe"])
+        rows,steps = [],[]
+        for line in result.stdout.splitlines():
+            kind,phase,name,value = line.split()
+            if kind=="step":
+                steps.append(dict(phase=phase,wall_ms=float(name),state_bytes=int(value)))
+            elif kind=="tap":
+                rows.append(dict(phase=phase,name=name,matched=value=="1"))
+        require(len(steps)==2 and rows,"layer replay missing")
+        return dict(rows=rows,steps=steps,passed=False,missing=["independent layer execution","MoE cache state"],
+                    mismatches=sum(not row["matched"] for row in rows))
     if config.get("native_probe") and not (mode=='layer' and config.get('layer_adapter')):
         return native(config,mode,folder)
     if mode=="layer" and config.get("layer_adapter"):
@@ -81,7 +100,10 @@ def micro(config, case, folder):
     write(folder/"request.json",spec)
     start = time.monotonic()
     with (folder/"backend.log").open("x") as log:
-        subprocess.run([runner,str(folder/"request.json"),str(folder/"response.json")],
+        command = [runner,str(folder/"request.json"),str(folder/"response.json")]
+        if config.get("mock"):
+            command.insert(0,sys.executable)
+        subprocess.run(command,timeout=policy.SETTINGS["timeout"]["probe"],
                        stdout=log,stderr=subprocess.STDOUT,check=True)
     rows = load(folder/"response.json")
     required = policy.OPS if mode=="op" else policy.LAYERS
@@ -109,7 +131,8 @@ class Lab:
             require(model["model"] in model["args"],"model argument")
             require(model["args"].count("-m")==1 and model["args"][model["args"].index("-m")+1]==model["model"],"model selection")
             for name,path in model["artifacts"].items():
-                require(file_hash(name)==path,"artifact changed")
+                if name!=model["model"] or not cfg.get("verified_model"):
+                    require(file_hash(name)==path,"artifact changed")
             require(all(model[k] in model["artifacts"] for k in ("server","hook","model")),"missing hashes")
             require(model["artifacts"][model["model"]]==model["model_sha256"],"model changed")
             require(model["micro"] in model["artifacts"],"probe hash")
@@ -134,33 +157,42 @@ class Lab:
         def run(control):
             vocab = client.fetch("/v1/models")["data"][0]["meta"]["n_vocab"]
             require(vocab==model["vocab"],"vocab mismatch")
+            if mode=="tool":
+                return dict(passed=client.tool_check())
             if mode=="work":
                 return client.replay(self.read("work"),count,control)
             name = f'{c["kind"]}-{n}'
             ids = self.read(name)["prompt"]
             require(len(ids)==n,"input length")
             if mode=="quality":
-                fixed = self.read("work")[1]["fixed"][:count]
+                fixed = self.read("continuation")[:count] if "continuation" in self.manifest["files"] else self.read("work")[1]["fixed"][:count]
                 require(len(fixed)==count,"continuation")
-                result = client.quality(ids,fixed,control,folder,vocab)
+                result = client.quality(ids,fixed,control,folder,vocab,1 if n==256 else 8)
                 return dict(result,logit_files={p.name:file_hash(p) for p in folder.glob("row-*.f32")})
             if mode=="function":
                 text = client.function(ids,count)
                 return dict(passed=policy.score(text,self.answers[name]))
             if mode=="cold":
-                if n>=8192:
-                    client.complete(ids[:40],128,control=control)
+                if count>1 and not model.get("diagnostic"):
+                    size,warm = policy.SETTINGS["warmup"]
+                    client.complete(ids[:size],warm,control=control)
                 return client.complete(ids,count,stop=stop,control=control)[0]
             if mode=="restore":
-                client.complete(ids[:40],128,control=control)
+                size,warm = policy.SETTINGS["warmup"]
+                client.complete(ids[:size],warm,control=control)
                 slots = Path(model["slots"])
+                if policy.prepare_allowed(n):
+                    key = digest(dict(identity=model,prefix=client.token_hash(ids),format=1))
+                    if not (slots/(key+".json")).exists():
+                        client.complete(ids,1,control=control)
+                        client.snapshot(slots,ids,model,True)
                 state = client.snapshot(slots,ids,model,False)
                 result = client.complete(ids,count,n,stop=stop,control=control)[0]
                 require(result["cached"]>=n-1,"restore ineffective")
                 return dict(result,**state)
             require(mode in ("warm","partial","edited"),"mode")
             client.complete(ids,1,control=control)
-            addition = self.read("archive-100000")["prompt"][100:100+extra]
+            addition = ids[100:100+extra]
             prompt = ids+addition
             if mode=="edited":
                 prompt[n//2] = (ids[n//2]+1)%vocab
@@ -168,15 +200,37 @@ class Lab:
             result = client.complete(prompt,count,possible,control=control)[0]
             require(result["cached"]>0,"warm cache absent")
             return result
-        return client.isolated(model,folder,run,hook=mode!='function')
+        result = client.isolated(model,folder,run,hook=mode in ('work','quality') or model.get('diagnostic',False))
+        result["telemetry_sha256"] = file_hash(folder/"telemetry.jsonl")
+        result["telemetry"] = client.summarize_telemetry(folder/"telemetry.jsonl")
+        return result
 
     def sample(self,c,index,repeat,stop=False):
         model = self.models[index]
         key = key_for(c,model,self.manifest,repeat,stop)
         result,path = cached(self.root,key,lambda folder:self.execute(model,c,folder,stop))
+        if c["mode"] not in ("op","layer"):
+            telemetry = path/"telemetry.jsonl"
+            require(telemetry.stat().st_size>0,"missing telemetry")
+            require(result["telemetry_sha256"]==file_hash(telemetry),"changed telemetry")
         if c["mode"]=="quality":
             require(result["logit_files"]=={p.name:file_hash(p) for p in path.glob("row-*.f32")},"logit cache")
         return result,path
+
+    def diagnose(self,index):
+        import analysis
+        model = dict(self.models[index],diagnostic=True)
+        c = policy.case("cold",8192,512,metric="decode")
+        key = key_for(c,model,self.manifest,0,False)
+        def run(folder):
+            result = self.execute(model,c,folder,False)
+            lines = (folder/"server.log").read_text().splitlines()
+            if any(line.startswith("NANO_COUNT ") for line in lines):
+                result["windows_by_layer"] = analysis.trial2(lines)
+            else:
+                result["missing"] = ["layer counters unavailable in binary"]
+            return result
+        return cached(self.root,key,run)[0]
 
     def prepare(self,index,n):
         model = self.models[index]
@@ -188,45 +242,52 @@ class Lab:
         return client.isolated(model,folder,save)
 
     def quality(self,c):
-        if c["mode"]=="function":
+        if c["mode"] in ("function","tool"):
             results = [self.sample(c,i,0)[0]["passed"] for i in (0,1)]
             return dict(case=c,passed=all(results),functional=results)
         compare = runpy.run_path(str(TF))["compare"]
         ref = self.sample(c,0,0)[1]
         scores = []
-        for index,repeat in ((0,1),(1,0)):
-            path = self.sample(c,index,repeat)[1]
-            scores.append(policy.quality_pass(compare(ref,path)["rows"]))
+        for index in (0,1):
+            first = ref if index==0 else self.sample(c,1,0)[1]
+            repeat = self.sample(c,index,1)[1]
+            scores.append(policy.quality_pass(compare(first,repeat)["rows"]))
             if not scores[-1]["passed"]:
                 break
-        return dict(case=c,passed=all(s["passed"] for s in scores),scores=scores)
+        if len(scores)==2 and scores[-1]["passed"]:
+            scores.append(policy.quality_pass(compare(ref,first)["rows"]))
+        return dict(case=c,passed=all(s["passed"] for s in scores),scores=scores,
+                    inconclusive=not scores[0]["passed"],self_failure=len(scores)>1 and not scores[1]["passed"])
 
     def paired(self,c,level,stop):
         metric = c["metric"]
         samples = [[],[]]
         wall = [[],[]]
         raw = [[],[]]
+        details = [[],[]]
         # A B B A A B. A fresh isolated process per sample controls cache history.
-        for index in (0,1,1,0,0,1):
+        for index in [i for pair in range(policy.SETTINGS["repeats"]) for i in ((0,1) if pair%2==0 else (1,0))]:
             result,path = self.sample(c,index,len(samples[index]),stop)
             raw[index].append(path.name)
+            details[index].append(result)
             samples[index].append(result[metric])
             wall[index].append(result.get("e2e",result.get("work")))
-            if index and level==4 and policy.decision(c,samples[1])["impossible"]:
+            if index and level==4 and policy.SETTINGS["cutoff"]["impossible"] and policy.decision(c,samples[1])["impossible"]:
                 break
         decision = policy.decision(c,samples[1])
-        row = dict(case=c,artifacts=raw,wall_s=wall,**decision)
+        row = dict(case=c,artifacts=raw,wall_s=wall,details=details,**decision)
         if c["mode"]=="restore":
             row["budget_s"] = policy.BUDGET[c["n"]] if c["count"]<2048 else None
             row["budget_met"] = max(wall[1])<=row["budget_s"] if row["budget_s"] else None
-        if not row["impossible"]:
+        if len(samples[0])==len(samples[1])==policy.SETTINGS["repeats"]:
             row.update(policy.compare(metric,*samples))
             row["reference_samples"] = samples[0]
+            row["minimum"],row["maximum"] = min(samples[1]),max(samples[1])
             if metric=="work":
                 row["effective_tps"] = c["count"]/row["median"]
             if metric=="decode":
                 row["ms_token"] = 1000/row["median"]
-                row["gap_ms"] = row["ms_token"]-25
+                row["gap_ms"] = row["ms_token"]-1000/policy.SETTINGS["goals"]["decode"]
         return row
 
     def evaluate(self,level,metrics,change):
@@ -242,7 +303,7 @@ class Lab:
                 try:
                     row = self.paired(c,level,metrics==["decode"] and c["metric"]=="decode")
                 except RuntimeError as error:
-                    if str(error)!="two consecutive slow windows":
+                    if not isinstance(error,client.SlowDecode):
                         raise
                     row = dict(case=c,passed=False,stopped=str(error))
                     rows.append(row)

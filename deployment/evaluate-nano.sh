@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+if [[ ! -f "$here/nano-eval/evaluate.py" ]]; then
+    if [[ $(uname -s) == Darwin ]]; then
+        here="$here/nano-rpc/src-cache/deployment"
+    else
+        here="$here/nano-mac-rpc/src-cache/deployment"
+    fi
+fi
+local_run=no
+for arg in "$@"; do
+    case "$arg" in --dry-run|--help|-h) local_run=yes ;; esac
+done
+if [[ $(uname -s) == Darwin && $local_run == no ]]; then
+    remote='cd ~/project/llm/nano-mac-rpc/src-cache/deployment && exec bash evaluate-nano.sh'
+    for arg in "$@"; do
+        printf -v quoted '%q' "$arg"
+        remote+=" $quoted"
+    done
+    exec ssh -i "$HOME/.ssh/id_ed25519_nano_linux" -o IdentitiesOnly=yes -o BatchMode=yes \
+        -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ConnectTimeout=10 toru@192.168.1.13 "$remote"
+fi
+exec python3 "$here/nano-eval/evaluate.py" "$@"

@@ -1,0 +1,133 @@
+{
+  "mode": "quick",
+  "profile": "stable",
+  "target": "all",
+  "change": "kernel",
+  "reference": "A",
+  "candidate": null,
+  "root": "~/.local/state/nano-eval",
+  "model": "~/project/llm/models/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",
+  "sha256": "ddd9c24d20d8d7b0d7c0a0f20a57f547eb09296ad45817645e0c3a2baa1d6347",
+  "vocab": 262144,
+  "archive": "~/project/llm/nano-mac-rpc/logs/decode40-kzzZ2PXB",
+  "cmake": "~/project/llm/.tools/cmake-3.31.8-linux-x86_64/bin/cmake",
+  "build": null,
+  "layer_adapter": null,
+  "port": 18080,
+  "warmup": [
+    40,
+    128
+  ],
+  "repeats": 3,
+  "timeout": {
+    "startup": 900,
+    "stall": 180,
+    "build": 7200,
+    "probe": 3600
+  },
+  "retry": 1,
+  "free_gib": 10,
+  "swap_kib": 65536,
+  "swap_intervals": 3,
+  "quality": {
+    "kl": 0.001,
+    "p99": 0.01,
+    "top1": 0.99,
+    "nll": 0.01
+  },
+  "cutoff": {
+    "slow_tps": 30,
+    "windows": 2,
+    "window": 1024,
+    "noise_factor": 1,
+    "calibration_error": 0.03,
+    "regression": true,
+    "noise": true,
+    "impossible": true,
+    "slow": true,
+    "quality": true
+  },
+  "goals": {
+    "decode": 40,
+    "prefill": 250,
+    "cold_ttft": 2100,
+    "warm_ttft": 1,
+    "work": 2400,
+    "e2e": [
+      [
+        256,
+        512,
+        15
+      ],
+      [
+        8192,
+        2048,
+        90
+      ],
+      [
+        100000,
+        16384,
+        840
+      ],
+      [
+        250000,
+        16384,
+        1440
+      ],
+      [
+        500000,
+        16384,
+        2520
+      ],
+      [
+        500000,
+        32768,
+        2940
+      ],
+      [
+        100000,
+        100000,
+        3000
+      ]
+    ]
+  },
+  "lengths": [
+    256,
+    8192,
+    100000,
+    250000,
+    500000
+  ],
+  "short_counts": [
+    256,
+    256,
+    256,
+    1024,
+    1024
+  ],
+  "quality_counts": [
+    128,
+    512,
+    512,
+    512,
+    512
+  ],
+  "work_counts": [
+    1000,
+    4000,
+    16000,
+    100000
+  ],
+  "decode_counts": [
+    16384,
+    32768
+  ],
+  "calibration": {},
+  "prepare_missing": true,
+  "diagnostics": false,
+  "prepare_500k": false,
+  "minimum_gpu_free_mib": 14000,
+  "minimum_ram_kib": 51000000,
+  "tool_check": true,
+  "profile_overrides": {}
+}

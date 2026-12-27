@@ -5,6 +5,7 @@
 #include "ggml-cpu.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -129,7 +130,34 @@ bool callback(ggml_tensor * t, bool ask, void * opaque) {
     return true;
 }
 
-void record(const char * model, const char * tokens, const char * folder) {
+// Compare the selected layer activations and routing decisions on both sides of
+// sequence restoration. MoE residency is not part of the llama sequence state.
+struct layer_taps {
+    std::map<std::string,bytes> outputs;
+    std::set<int> layers{4,8,17,22,30,32};
+    bool enabled = false;
+};
+
+bool layer_callback(ggml_tensor * t, bool ask, void * opaque) {
+    auto & taps = *static_cast<layer_taps *>(opaque);
+    if (!taps.enabled) return false;
+    std::string name(t->name);
+    const auto split = name.rfind('-');
+    if (split==std::string::npos) return false;
+    const auto label = name.substr(0,split);
+    if (label!="l_out" && label!="ffn_moe_topk" && label!="ffn_moe_logits" &&
+        label!="attn_norm" && label!="indexer_top_k" && label!="ffn_moe_weights") return false;
+    const int layer = std::stoi(name.substr(split+1));
+    if (!taps.layers.count(layer)) return false;
+    if (!ask) {
+        auto & out = taps.outputs[name];
+        out.resize(ggml_nbytes(t));
+        ggml_backend_tensor_get(t,out.data(),0,out.size());
+    }
+    return true;
+}
+
+void record(const char * model, const char * tokens, const char * folder, bool layers = false) {
     capture c;
     c.folder = folder;
     c.log.open(c.folder+"/index");
@@ -154,8 +182,14 @@ void record(const char * model, const char * tokens, const char * folder) {
     cp.n_threads = cp.n_threads_batch = 8;
     cp.type_k = cp.type_v = GGML_TYPE_Q8_0;
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-    cp.cb_eval = callback;
-    cp.cb_eval_user_data = &c;
+    layer_taps taps;
+    cp.cb_eval = layers ? layer_callback : callback;
+    cp.cb_eval_user_data = layers ? static_cast<void *>(&taps) : static_cast<void *>(&c);
+    if (const char * cache = std::getenv("NANO_PROBE_CACHE_MIB")) {
+        cp.moe_cache_size = std::stoull(cache)*1024*1024;
+        cp.moe_cache_cpu_share = 0.5f;
+    }
+    if (const char * ub = std::getenv("NANO_PROBE_UBATCH")) cp.n_ubatch = std::stoul(ub);
     auto * ctx = llama_init_from_model(m,cp);
     check(ctx,"context");
     auto * batch = llama_batch_ext_init(ctx);
@@ -168,14 +202,37 @@ void record(const char * model, const char * tokens, const char * folder) {
         check(llama_process(ctx,LLAMA_PROCESS_TYPE_DECODE,batch)==0,"decode");
         llama_synchronize(ctx);
     };
+    auto layer_pass = [&](int pos, int count, const char * phase) {
+        const size_t size = llama_state_seq_get_size(ctx,0);
+        std::vector<uint8_t> state(size);
+        check(size && llama_state_seq_get_data(ctx,state.data(),size,0)==size,"state capture");
+        taps.enabled = true;
+        taps.outputs.clear();
+        decode(pos,count);
+        auto reference = std::move(taps.outputs);
+        taps.outputs.clear();
+        check(llama_state_seq_set_data(ctx,state.data(),size,0)==size,"state restore");
+        const auto start = clock_type::now();
+        decode(pos,count);
+        const auto elapsed = std::chrono::duration<double,std::milli>(clock_type::now()-start).count();
+        taps.enabled = false;
+        std::cout << "step " << phase << ' ' << elapsed << ' ' << size << '\n';
+        for (const auto & item : reference) {
+            auto it = taps.outputs.find(item.first);
+            const bool match = it!=taps.outputs.end() && item.second==it->second;
+            std::cout << "tap " << phase << ' ' << item.first << ' ' << match << '\n';
+        }
+    };
     for (int i=0;i<8192;i+=16) {
         c.layer = 0;
         if (i==8176) c.phase = "prefill";
-        decode(i,16);
+        if (layers && i==8176) layer_pass(i,16,"prefill");
+        else decode(i,16);
     }
     c.phase = "decode";
     c.layer = 0;
-    decode(8192,1);
+    if (layers) layer_pass(8192,1,"decode");
+    else decode(8192,1);
     llama_batch_ext_free(batch);
     llama_free(ctx);
     llama_model_free(m);
@@ -252,8 +309,8 @@ double replay(const std::string & path, ggml_backend_t backend) {
 
 int main(int argc, char ** argv) try {
     ggml_backend_load_all();
-    if (argc==5 && std::string(argv[1])=="capture") {
-        record(argv[2],argv[3],argv[4]);
+    if (argc==5 && (std::string(argv[1])=="capture" || std::string(argv[1])=="layers")) {
+        record(argv[2],argv[3],argv[4],std::string(argv[1])=="layers");
         return 0;
     }
     check(argc==3 && std::string(argv[1])=="replay","usage: probe replay DIRECTORY");

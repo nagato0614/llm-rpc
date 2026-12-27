@@ -172,12 +172,12 @@ def write(path, obj):
     with path.open("xb") as stream:
         stream.write(encode(obj))
 
-def build(out, source, tokenize, identity):
+def build(out, source, tokenize, identity, lengths=LENGTHS, kinds=None, work=True):
     out.mkdir(mode=0o700)
     answers = {}
     manifest = {}
-    for kind in ("archive",*CASES):
-        for n in LENGTHS:
+    for kind in kinds or ("archive",*CASES):
+        for n in lengths:
             name = f"{kind}-{n}"
             if kind=="archive":
                 ids,meta = archive(source,n)
@@ -187,10 +187,11 @@ def build(out, source, tokenize, identity):
                 case,answers[name] = fixture(kind,n,tokenize)
             manifest[name] = digest(case)
             write(out/(name+".json"),case)
-    turns = workload(tokenize)
-    manifest["work"] = digest(turns)
-    require(sum(len(t["fixed"]) for t in turns)==100000,"workload length")
-    write(out/"work.json",turns)
+    if work:
+        turns = workload(tokenize)
+        manifest["work"] = digest(turns)
+        require(sum(len(t["fixed"]) for t in turns)==100000,"workload length")
+        write(out/"work.json",turns)
     write(out/"answers.json",answers)
     write(out/"manifest.json",dict(seed=SEED,system=SYSTEM,tools=TOOLS,sampling=SAMPLING,
           initial="empty",source="synthetic + benchmark-long.py + requests.json counts",

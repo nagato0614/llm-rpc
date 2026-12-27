@@ -1,0 +1,204 @@
+"""Private build and input preparation for the unified evaluation command."""
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import client
+import data
+import lab
+import policy
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+DEPLOY = HERE.parent
+PROFILE = lab.load(DEPLOY/"nano-profiles.json")
+ROOT = Path.home()/"project/llm/nano-mac-rpc"
+
+def source():
+    def git(*args):
+        return subprocess.check_output(["git","-C",str(REPO),*args])
+    return dict(commit=git("rev-parse","HEAD").decode().strip(),
+                diff=data.digest(git("diff","--binary","HEAD").hex()),
+                status=git("status","--porcelain").decode().splitlines(),
+                code={p.name:data.file_hash(p) for p in sorted(HERE.iterdir())
+                      if p.suffix in (".cpp",".py",".json",".sh") and p.name!="baseline-results.json"},
+                profiles=data.file_hash(DEPLOY/"nano-profiles.json"))
+
+def command(args, timeout, **kw):
+    return subprocess.run(args,check=True,timeout=timeout,**kw)
+
+def preflight(cfg, root):
+    data.require(sys.platform=="linux" and sys.version_info>=(3,10),"Linux / Python 3.10+ required")
+    for name in ("c++","git","nvidia-smi","ldd","systemctl"):
+        data.require(shutil.which(name),name+" unavailable")
+    cmake = Path(cfg["cmake"]).expanduser()
+    data.require(cmake.is_file() or shutil.which("cmake"),"CMake unavailable")
+    data.require(shutil.disk_usage(root).free>=cfg["free_gib"]*2**30,"disk space")
+    import socket
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        sock.bind(("127.0.0.1",cfg["port"]))
+    def output(*args):
+        return subprocess.check_output(args,text=True,timeout=20).strip()
+    gpu = output("nvidia-smi","--query-gpu=name,memory.free,driver_version","--format=csv,noheader,nounits")
+    name,free,driver = gpu.split(",")
+    data.require("A4000" in name and int(free)>=cfg["minimum_gpu_free_mib"],"incompatible GPU or insufficient VRAM")
+    data.require(not output("nvidia-smi","--query-compute-apps=pid","--format=csv,noheader"),"GPU busy")
+    data.require(not output("systemctl","--user","list-units","--no-legend","--state=active,activating",
+                            "nano-fast.service","nano-baseline-*.service","nano-long-*.service"),"running service")
+    ram = {line.split(":")[0]:int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()
+           if line.startswith(("MemAvailable:","MemTotal:"))}
+    data.require(ram["MemAvailable"]>=cfg["minimum_ram_kib"],"insufficient RAM")
+    model = Path(cfg["model"]).expanduser().resolve()
+    data.require(model.is_file() and "MXFP4" in model.name and data.file_hash(model)==cfg["sha256"],"model mismatch")
+    with model.open("rb") as stream:
+        data.require(stream.read(4)==b"GGUF","model format")
+    return dict(cpu=output("lscpu"),gpu=name,free_mib=int(free),driver=driver,ram=ram,
+                compiler=output("c++","--version").splitlines()[0],python=sys.version,
+                cmake=output(str(cmake) if cmake.exists() else "cmake","--version").splitlines()[0],
+                cuda=output("nvidia-smi").splitlines()[2])
+
+def atomic_folder(dest, builder):
+    if not dest.exists():
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+            path = Path(temp)/"out"
+            builder(path)
+            path.rename(dest)
+    return dest
+
+def binaries(cfg, root, key, identity, candidate):
+    if candidate and cfg["build"]:
+        build = cfg["build"]
+        source_dir = Path(build["source"]).expanduser().resolve()
+        data.require(source_dir.is_dir() and (source_dir/"CMakeLists.txt").exists(),"source")
+        untracked = subprocess.check_output(["git","-C",str(source_dir),"ls-files","--others","--exclude-standard","-z"]).decode().split("\0")
+        extra = {path:data.file_hash(source_dir/path) for path in untracked if path and (source_dir/path).is_file()}
+        build_id = data.digest([identity,build,extra,subprocess.check_output(["git","-C",str(source_dir),"rev-parse","HEAD"]).decode(),
+                                subprocess.check_output(["git","-C",str(source_dir),"diff","--binary","HEAD"]).hex()])
+        dest = root/"builds"/build_id
+        dest.mkdir(parents=True,exist_ok=True)
+        cmake = str(Path(cfg["cmake"]).expanduser())
+        if not Path(cmake).exists():
+            cmake = "cmake"
+        timeout = cfg["timeout"]["build"]
+        with (dest/"build.log").open("a") as log:
+            command([cmake,"-S",str(source_dir),"-B",str(dest),"-DCMAKE_BUILD_TYPE=Release",
+                     "-DGGML_CUDA=ON","-DCMAKE_CUDA_ARCHITECTURES=86","-DBUILD_SHARED_LIBS=ON",
+                     *build.get("options",[])],timeout,stdout=log,stderr=log)
+            command([cmake,"--build",str(dest),"--target","llama-server","-j",str(build.get("jobs",4))],
+                    timeout,stdout=log,stderr=log)
+        return dest/"bin"
+    module = runpy.run_path(str(DEPLOY/"nano-profiles.py"))
+    module["verify"].__globals__.update(ROOT=ROOT,BASE=ROOT/"fast-runtime/bin",OUT=ROOT/"profiles")
+    try:
+        module["verify"](key)
+    except SystemExit as error:
+        raise ValueError(str(error)) from error
+    return ROOT/"fast-runtime/bin" if key=="A" else ROOT/"profiles"/key
+
+def helpers(cfg, root, binary, identity):
+    includes = ["-I"+str(REPO/"include"),"-I"+str(REPO/"ggml/include")]
+    files = [HERE/"probe.cpp",HERE/"sampler.cpp",DEPLOY/"design-study/evidence/fixed-logits.cpp.txt"]
+    name = data.digest([identity,[data.file_hash(p) for p in files],data.file_hash(binary/"libllama.so.1")])
+    def build(path):
+        path.mkdir()
+        base = ["c++","-std=c++17","-O2",*includes]
+        command([*base,"-shared","-fPIC",str(files[1]),"-ldl","-o",str(path/"hook.so")],cfg["timeout"]["build"])
+        command([*base,str(files[0]),"-L"+str(binary),"-Wl,-rpath-link,"+str(binary),
+                 "-l:libllama.so.1","-l:libggml.so.1","-l:libggml-base.so.1","-l:libggml-cpu.so.1",
+                 "-o",str(path/"probe")],cfg["timeout"]["build"])
+        data.write(path/"hashes.json",{n:data.file_hash(path/n) for n in ("hook.so","probe")})
+    path = atomic_folder(root/"helpers"/name,build)
+    for file,sha in lab.load(path/"hashes.json").items():
+        data.require(data.file_hash(path/file)==sha,"changed helper")
+    return path
+
+def model(cfg, root, key, identity, candidate):
+    override = cfg["profile_overrides"].get(key)
+    base = override["base"] if override else key
+    binary = binaries(cfg,root,base,identity,candidate)
+    helpers_dir = helpers(cfg,root,binary,identity)
+    model = Path(cfg["model"]).expanduser().resolve()
+    spec = override or PROFILE["config"][key]
+    settings = PROFILE["common"]
+    args = ["-m",str(model),"--alias",settings["model"],"-t",str(settings["threads"]),"-tb",str(settings["threads"]),
+            "-b",str(settings["batch"]),"-ub",str(spec["ubatch"]),"-fa",settings["flash"],"-ctk",settings["kv"],
+            "-ctv",settings["kv"],"--load-mode",settings["load"],"--reasoning-effort","low","--predict","-1",
+            "--cache-ram","0","--fit","off","-ngl","99","--cpu-moe","--no-repack",
+            "--moe-cache-mib",str(spec["cache"]),"--moe-cache-cpu-share",settings["share"],"--metrics"]
+    env = dict(os.environ,LD_LIBRARY_PATH=str(binary))
+    links = subprocess.check_output(["ldd",str(binary/"llama-server")],env=env,text=True)
+    data.require("not found" not in links,"unresolved library")
+    expected = [str(binary/n) for n in ("libllama.so.1","libggml-cpu.so.1","libggml-cuda.so.1",
+                                       "libggml-base.so.1","libllama-common.so.1","libllama-server-impl.so")]
+    data.require(all(Path(path).is_file() for path in expected),"missing required library")
+    artifacts = [model,binary/"llama-server",helpers_dir/"hook.so",helpers_dir/"probe",*binary.glob("*.so*")]
+    hashes = {str(p):data.file_hash(p) for p in artifacts if p!=model}
+    hashes[str(model)] = cfg["sha256"]
+    features = PROFILE["features"] if base!="A" else {}
+    slot = root/"slots"/data.digest([hashes,args,features,identity])
+    slot.mkdir(parents=True,exist_ok=True)
+    result = dict(server=str(binary/"llama-server"),libraries=str(binary),expected=expected,args=args,
+                  model=str(model),model_sha256=cfg["sha256"],vocab=cfg["vocab"],slots=str(slot),
+                  hook=str(helpers_dir/"hook.so"),micro=str(helpers_dir/"probe"),native_probe=True,
+                  artifacts=hashes,features=features,identity=identity,profile=key,
+                  probe_env=dict(NANO_PROBE_CACHE_MIB=str(spec["cache"]),NANO_PROBE_UBATCH=str(spec["ubatch"])))
+    if cfg["layer_adapter"]:
+        adapter = Path(cfg["layer_adapter"]).expanduser().resolve()
+        result["layer_adapter"] = str(adapter)
+        hashes[str(adapter)] = data.file_hash(adapter)
+    return result
+
+def prepare(cfg,root,stages,identity):
+    hw = preflight(cfg,root)
+    models = [model(cfg,root,k,identity,i==1) for i,k in enumerate((cfg["reference"],cfg["selected"]))]
+    lengths = sorted({c["n"] for level in stages.values() for c in level if c["n"]})
+    kinds = sorted({c["kind"] for level in stages.values() for c in level if c["n"]})
+    if cfg["diagnostics"] and cfg["mode"]!="quick" and 8192 not in lengths:
+        lengths.append(8192)
+    work = any(c["mode"]=="work" for level in stages.values() for c in level)
+    archive = Path(cfg["archive"]).expanduser()
+    key = data.digest([cfg["sha256"],data.file_hash(archive/"prompt.u32le"),data.file_hash(archive/"prompt.json"),
+                       data.file_hash(HERE/"data.py"),lengths,kinds,work])
+    def build(path):
+        def tokenize(control):
+            data.build(path,archive,lambda s,b:client.fetch("/tokenize",dict(content=s,add_special=b,
+                       parse_special=False))["tokens"],cfg["sha256"],lengths,kinds,work)
+            fixed = data.archive(archive,20000)[0][17623:17623+max(cfg["quality_counts"])]
+            data.write(path/"continuation.json",fixed)
+            manifest = lab.load(path/"manifest.json")
+            manifest["files"]["continuation"] = data.digest(fixed)
+            (path/"manifest.json").write_bytes(data.encode(manifest))
+            return {}
+        with tempfile.TemporaryDirectory(dir=root) as temp:
+            client.isolated(models[0],Path(temp),tokenize,hook=False)
+    inputs = atomic_folder(root/"inputs"/key,build)
+    for entry in models:
+        entry["capture"] = str(root/"capture"/data.digest([entry,key]))
+    return hw,dict(baseline=models[0],candidate=models[1],data=str(inputs),results=str(root/"results"),
+                   calibration=cfg["calibration"])
+
+def capture(model,root,archive):
+    dest = Path(model["capture"])
+    def build(path):
+        path.mkdir()
+        ids = data.archive(archive,8192)[0]
+        raw = path/"ids"
+        import struct
+        raw.write_bytes(struct.pack("<8193I",*ids,ids[-1]))
+        env = dict(os.environ,LD_LIBRARY_PATH=model["libraries"],**model["features"],**model["probe_env"])
+        with (path/"capture.log").open("w") as log:
+            command([model["micro"],"capture",model["model"],str(raw),str(path)],
+                    policy.SETTINGS["timeout"]["probe"],env=env,stdout=log,stderr=log)
+        data.write(path/"hashes.json",{p.name:data.file_hash(p) for p in [path/"index",path/"ids",*path.glob("*.bin")]})
+    atomic_folder(dest,build)
+    hashes = lab.load(dest/"hashes.json")
+    data.require(data.file_hash(dest/"ids")==hashes.pop("ids"),"capture IDs changed")
+    model["capture_index_sha256"] = hashes.pop("index")
+    model["capture_files"] = hashes

@@ -29,6 +29,18 @@ llama_token common_sampler_sample(common_sampler * sampler, llama_context * ctx,
     const auto token = nano_forced_sample(sampler,ctx,idx,grammar_first);
     const auto end = clock::now();
     records.push_back(token);
+    if (std::getenv("NANO_BALANCE_TIMING")) {
+        using counters = void (*)(uint64_t *);
+        static auto read = reinterpret_cast<counters>(dlsym(RTLD_DEFAULT,"nano_depth_read_counters"));
+        size_t step = records.size()/3;
+        if (read && (step==32 || step==480)) {
+            uint64_t values[4]{};
+            read(values);
+            std::fprintf(stderr,"NANO_COUNT %zu %llu %llu %llu %llu\n",step,
+                         (unsigned long long)values[0],(unsigned long long)values[1],
+                         (unsigned long long)values[2],(unsigned long long)values[3]);
+        }
+    }
     records.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(end.time_since_epoch()).count());
     records.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(end-begin).count());
     if (records.size()==count*3) {
