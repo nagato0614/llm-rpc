@@ -1,0 +1,28 @@
+{
+  "source_commit": "da9e49d04e724c2cfb2a68ad8f8ca9af3aa2147f",
+  "profile": "B",
+  "method": "probe capture, cb_eval enabled, host lookup; not a benchmark",
+  "phase": "prefill",
+  "input_tokens": 8192,
+  "batch_limit": 32,
+  "tokens_per_call": 16,
+  "expert_layers": 28,
+  "experts_per_token_per_layer": 10,
+  "hits": 464480,
+  "misses": 570934,
+  "cpu_experts": 285461,
+  "uploaded_mib": 909945.19,
+  "pairs": 2293760,
+  "unique_per_ubatch_total": 1035414,
+  "fills": 285473,
+  "duplicate_fraction": 0.5485953194754465,
+  "hit_fraction": 0.4485935094561209,
+  "mib_per_token": 111.07729370117187,
+  "gib_per_second_at_250": 27.118479907512665,
+  "decode_one_token": {
+    "hits": 101,
+    "misses": 179,
+    "cpu_experts": 89,
+    "uploaded_mib": 286.88
+  }
+}
