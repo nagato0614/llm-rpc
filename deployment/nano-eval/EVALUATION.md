@@ -28,7 +28,7 @@ quick の --through L1 は層再生まで、--through L2 は短縮試験まで�
 
 ## 設定
 
-evaluation.json は基準設定。--config は同じキーの部分上書き、CLIはモード、対象、プロファイル、変更種別を上書きする。常用プロファイルの対応は ../nano-profiles.json から読む。stable と legacy はA、fastest はD。Aは常用の5120 MiB/32。Bは同容量でShared先行・CPU融合。Cは6656 MiB/16。DはCにIndexerと連続KVマスクを加えた。Aを対照とし、選択した構成を比較する。Dは品質基準外の研究用。profile_overrides は既存定義を追加で拡張する。例の候補はDと同じバイナリで容量とubatchを変更する。
+evaluation.json は基準設定。--config は同じキーの部分上書き、CLIはモード、対象、プロファイル、変更種別を上書きする。常用プロファイルの対応は ../nano-profiles.json から読む。stable はB、legacy はA、fastest はD。Aは常用の5120 MiB/32。Bは同容量でShared先行・CPU融合。Cは6656 MiB/16。DはCにIndexerと連続KVマスクを加えた。Aを対照とし、選択した構成を比較する。Dは品質基準外の研究用。profile_overrides は既存定義を追加で拡張する。例の候補はDと同じバイナリで容量とubatchを変更する。
 
 ```json
 {
@@ -162,7 +162,7 @@ report.json は設定、入力とビルドの識別子、試行別データ、�
 
 両構成とも、代表層の出力・Expert ID・スロット割当と、直前の層出力、最終シーケンス状態が一致した。再実行時の結果再利用も確認した。C・Dと任意の候補ビルドの実機再生は未検証。
 
-単一コマンドの quick / stable / decode / --through L2 は終了コード0。Aを両側に指定し、同じ試行の結果を再利用した。3回とも新規256入力、256生成、KV再利用0。ウォームアップは40入力・128生成。以下は動作確認値で、正式評価や異なる構成の優劣を示すものではない。
+当時の単一コマンドの quick / stable / decode / --through L2 は終了コード0。Aを両側に指定し、同じ試行の結果を再利用した。3回とも新規256入力、256生成、KV再利用0。ウォームアップは40入力・128生成。以下は動作確認値で、正式評価や異なる構成の優劣を示すものではない。
 
 |実機試行|Decode tok/s|Prefill tok/s|TTFT 秒|E2E 秒|
 |---|---:|---:|---:|---:|
