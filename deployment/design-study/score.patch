@@ -1,0 +1,11 @@
+--- a/lightning-indexer.cu
++++ b/lightning-indexer.cu
+@@ -253,7 +253,7 @@
+     float score_k[K_VECS_PER_WARP] = { 0.0f };
+
+     // load weights and Q only for N_HEAD_INNER heads at once to reduce shared memory usage
+-    constexpr int N_HEAD_INNER = N_HEAD / 4;
++    constexpr int N_HEAD_INNER = TYPE_K == GGML_TYPE_Q8_0 && N_HEAD == 4 ? 4 : N_HEAD / 4;
+
+     for (int i_head_0 = 0; i_head_0 < N_HEAD; i_head_0 += N_HEAD_INNER) {
+         // phase 2 - load weights and Q to shared memory

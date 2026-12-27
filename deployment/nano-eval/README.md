@@ -24,7 +24,7 @@ main は 09b0e3bed。比較起点 nano-rpc-base。Linuxの同一HEADで [trial2�
 
 ## 実行手順
 
-Linuxのチェックアウトで Python 3.11以降、C++17、共有ライブラリ版の同一ABI、nvidia-smiを用意する。生成物はGit管理外の専用ディレクトリに作る。以下の最初のブロックだけでモデルなしの検証が可能。
+Linuxのチェックアウトで Python 3.10以降、C++17、共有ライブラリ版の同一ABI、nvidia-smiを用意する。生成物はGit管理外の専用ディレクトリに作る。以下の最初のブロックだけでモデルなしの検証が可能。
 
 ```sh
 cd deployment/nano-eval
@@ -41,7 +41,7 @@ c++ -std=c++17 -I../../include -I../../ggml/include -fsyntax-only sampler.cpp pr
 umask 077
 mkdir -p "$LAB/capture"
 c++ -O2 -std=c++17 -fPIC -shared -I../../include -I../../ggml/include sampler.cpp -ldl -o "$LAB/hook.so"
-c++ -O2 -std=c++17 -I../../include -I../../ggml/include probe.cpp -L"$BASE" -llama -lggml -lggml-base -lggml-cpu -o "$LAB/probe"
+c++ -O2 -std=c++17 -I../../include -I../../ggml/include probe.cpp -L"$BASE" -Wl,-rpath-link,"$BASE" -l:libllama.so.1 -lggml -lggml-base -lggml-cpu -o "$LAB/probe"
 nm -D "$BASE"/libllama-common.so | grep common_sampler_sample
 sha256sum "$MODEL"
 ```

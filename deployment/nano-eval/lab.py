@@ -2,7 +2,6 @@
 """Nano evaluation runner. dry-run is the default; only --execute starts processes."""
 import argparse
 import fcntl
-import hashlib
 import time
 import json
 import os
@@ -14,17 +13,13 @@ from pathlib import Path
 
 import client
 import policy
-from data import digest, require, write
+from data import file_hash, digest, require, write
 
 HERE = Path(__file__).resolve().parent
 TF = HERE.parent/"design-study/evidence/tf-metrics.py.txt"
 
 def load(path):
     return json.loads(path.read_text())
-
-def file_hash(path):
-    with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream,"sha256").hexdigest()
 
 def key_for(case,config,manifest,repeat,stop):
     physical = {k:v for k,v in case.items() if k not in ("target","metric")}

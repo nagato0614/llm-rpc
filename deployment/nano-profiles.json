@@ -1,0 +1,70 @@
+{
+  "stable": "A",
+  "fastest": "C",
+  "legacy": "A",
+  "config": {
+    "A": {
+      "cache": 5120,
+      "ubatch": 32,
+      "quality": "従来常用版",
+      "history": null
+    },
+    "B": {
+      "cache": 5120,
+      "ubatch": 32,
+      "quality": "実Aとの比較待ち",
+      "history": null
+    },
+    "C": {
+      "cache": 6656,
+      "ubatch": 16,
+      "quality": "過去の常用条件対照で閾値外。研究用",
+      "history": 41.274
+    },
+    "D": {
+      "cache": 6656,
+      "ubatch": 16,
+      "quality": "実Aとの比較待ち。研究用",
+      "history": 39.674
+    }
+  },
+  "features": {
+    "NANO_BALANCE_FIXED": "1",
+    "NANO_SHORTCUT": "shared",
+    "GGML_CPU_NANO_FUSE": "1"
+  },
+  "common": {
+    "ctx": 534528,
+    "threads": 8,
+    "batch": 256,
+    "share": "0.5",
+    "model": "nano-local",
+    "kv": "q8_0",
+    "flash": "on",
+    "load": "dio",
+    "slots": 1
+  },
+  "sources": {
+    "A": "fast-runtime",
+    "B": "C",
+    "C": "f6dff0c69 + trial2-vs-main.patch",
+    "D": "C + mask.patch + score.patch"
+  },
+  "artifacts": {
+    "fast-runtime/bin/llama-server": "46ad1b0e06afe53964e08c2b7f3affc47f33d24c2ba7fb9b3deb7fec248d201c",
+    "fast-runtime/bin/libggml-base.so.1": "329bf5f6663a6c4cd23a8442949edcbffcd3d7e499618f361c139f6f9d8240c2",
+    "fast-runtime/bin/libggml-cpu.so.1": "4e2dbbdb8ffb45d756e7ae40aa0049a9d3cc5d56b56ac1d6420603168077c840",
+    "fast-runtime/bin/libggml-cuda.so.1": "3b1e751d9cdd8b557cb11d4cfe256614897ad697ed1e7c688290289f12167aea",
+    "fast-runtime/bin/libggml.so.1": "69b0ded493de411610ac4d57c276f8d2f9048200d2850005f3f0612fa20848cf",
+    "fast-runtime/bin/libllama-common.so.1": "d537c87708b2a51ab5f9976bbcde27231c47385306f795495fcd36abb4723f2a",
+    "fast-runtime/bin/libllama.so.1": "86891d0663209c2b6d1ac8f32aba456adf6be11ead976633f3cfedadf3f019ea",
+    "fast-runtime/bin/libmtmd.so.1": "b015edd3762453971677e4bd7b13c2c8f8bdb1682ef849b741d2d34b328b6488",
+    "fast-runtime/bin/libllama-server-impl.so": "04af57460caa4f0da7fef1b8b12642333bafcd86cf8acbcf62bd9172cb1ef063",
+    "logs/moe-screen-dec27/overlap-libs/libggml-cpu.so.1": "db9ab51a01cae0027cbd450ad2a10690c6906898101200306632c5b6e104b0f3",
+    "logs/moe-screen-dec27/overlap-libs/libllama.so.1": "3c64a0a48d9f0a833d8e2cd187ef2cb9324fefeda4ed7decc8fb71d64b25b2d7",
+    "logs/moe-screen-dec27/trial2/libggml-cuda.so.1": "12018bed953ce1177e9d6f834f6c87b4e28e512990316e124addb752fe4d6bb0",
+    "logs/moe-screen-dec27/trial2/libllama.so.1": "be595535d6fbbcaf1e9dc4c65bb54ac3704c790127c72f416aff059d6aeafb83",
+    "logs/moe-screen-dec27/overlap-mask/libllama.so.1": "48f1debc910c8b912d139cb2c1fa10280c6ea0909cec38db400c4b38ef5ad1bf",
+    "logs/moe-screen-dec27/overlap-score/libggml-cuda.so.1": "51e44cbd40fc0e3e94d8639f4b93e78a928ab7876913ba024fe400b550d67f1b"
+  }
+}

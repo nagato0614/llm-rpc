@@ -1,0 +1,26 @@
+--- a/llama-kv-cache.cpp
++++ b/llama-kv-cache.cpp
+@@ -1733,6 +1733,23 @@
+     const T mask_keep = llama_cast<T>(0.0f);
+     const T mask_drop = llama_cast<T>(-INFINITY);
+
++    // For a single query, all occupied cells are visible if they form a dense
++    // prefix, belong to this sequence, and are at or before the query.
++    if constexpr (!swa && !is_2d && !alibi) {
++        if (!rows_all && ubatch->n_tokens == 1 && n_stream == 1) {
++            const auto seq_id = ubatch->seq_id[0][0];
++            const auto & cells = v_cells.at(seq_to_stream[seq_id]);
++            const int64_t used = cells.get_used();
++            if (cells.used_max_p1() == used && cells.seq_n_cells(seq_id) == used &&
++                    (!causal || cells.seq_pos_max(seq_id) <= ubatch->pos[0])) {
++                const int64_t visible = std::min(used, n_kv);
++                std::fill(data, data + visible, mask_keep);
++                std::fill(data + visible, data + n_kv, mask_drop);
++                return;
++            }
++        }
++    }
++
+     // the min position in the batch for each sequence
+     llama_pos seq_pos_min[LLAMA_MAX_SEQ];
+     std::fill(seq_pos_min, seq_pos_min + LLAMA_MAX_SEQ, INT32_MAX);

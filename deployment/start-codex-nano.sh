@@ -3,14 +3,17 @@
 set -euo pipefail
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 fans=off
-if [[ ${1:-} == --fans ]]; then
-    case ${2:-} in
-        on|off) fans=$2; shift 2 ;;
-        *) echo "--fans には on または off を指定してください。" >&2; exit 2 ;;
+profile=stable
+while [[ ${1:-} == --fans || ${1:-} == --profile ]]; do
+    case "$1:${2:-}" in
+        --fans:on|--fans:off) fans=$2 ;;
+        --profile:stable|--profile:fastest|--profile:legacy) profile=$2 ;;
+        *) echo "Invalid option: $1 ${2:-}" >&2; exit 2 ;;
     esac
-fi
+    shift 2
+done
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo "Usage: $0 [--fans on|off] [--check | --list-models | Codex arguments...]"
+    echo "Usage: $0 [--profile stable|fastest|legacy] [--fans on|off] [--status | --list-profiles] [--check | --list-models | Codex arguments...]"
     echo "--fans on: Linuxの制御可能なファンをセッション中100%に設定（既定off）"
     echo "Example: $0 -C ~/project/my-app"
     exit 0
@@ -19,10 +22,14 @@ host=toru@192.168.1.13
 ssh_opts=(-i "$HOME/.ssh/id_ed25519_nano_linux" -o IdentitiesOnly=yes -o BatchMode=yes
     -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ConnectTimeout=10
     -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+case "${1:-}" in
+    --status|--list-profiles) exec ssh "${ssh_opts[@]}" "$host" "bash ~/project/llm/start-nano-fast.sh $1" ;;
+esac
 # One private forward per Codex session; parallel sessions can close independently.
 dir=$(mktemp -d /tmp/nano-codex.XXXXXXXX)
 socket="$dir/ssh"
 fan_pid=
+lease_pid=
 cleanup() {
     if [[ -n $fan_pid ]]; then
         exec 3>&-
@@ -32,6 +39,11 @@ cleanup() {
         rm -f "$dir/fans.in" "$dir/fans.out"
     fi
     ssh "${ssh_opts[@]}" -S "$socket" -O exit "$host" >/dev/null 2>&1 || true
+    if [[ -n $lease_pid ]]; then
+        exec 4>&-
+        wait "$lease_pid" || true
+        rm -f "$dir/lease.in" "$dir/lease.out"
+    fi
     rmdir "$dir" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -49,7 +61,17 @@ if [[ $fans == on ]]; then
         exit 1
     fi
 fi
-ssh "${ssh_opts[@]}" "$host" 'bash ~/project/llm/start-nano-fast.sh' 3>&-
+mkfifo "$dir/lease.in" "$dir/lease.out"
+exec 4<>"$dir/lease.in"
+ssh "${ssh_opts[@]}" -T "$host" "bash ~/project/llm/start-nano-fast.sh --profile $profile --lease" \
+    <"$dir/lease.in" >"$dir/lease.out" 3>&- 4>&- &
+lease_pid=$!
+ready=no
+while IFS= read -r line; do
+    if [[ $line == NANO_READY ]]; then ready=yes; break; fi
+    echo "$line" >&2
+done <"$dir/lease.out"
+[[ $ready == yes ]] || exit 1
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 ssh "${ssh_opts[@]}" -M -S "$socket" -fNT -o ExitOnForwardFailure=yes \
     -L "127.0.0.1:$port:127.0.0.1:8080" "$host" 3>&-
@@ -58,4 +80,4 @@ case "${1:-}" in
     --check|--list-models) args+=("$1"); shift ;;
 esac
 unset LOCAL_LLM_API_KEY
-python3 "$here/codex-local.py" "${args[@]}" -- "$@" 3>&-
+python3 "$here/codex-local.py" "${args[@]}" -- "$@" 3>&- 4>&-

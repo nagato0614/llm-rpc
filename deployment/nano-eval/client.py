@@ -3,7 +3,6 @@ import json
 import os
 import shutil
 import socket
-import hashlib
 import statistics
 import struct
 import subprocess
@@ -12,7 +11,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from data import SAMPLING, digest, encode, prefix, require, token_hash, write
+from data import file_hash as binary_hash, SAMPLING, digest, encode, prefix, require, token_hash, write
 
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -171,10 +170,6 @@ def replay(turns, limit, control, run=complete):
 def slot(action, name):
     return fetch("/slots/0?action="+action,{"filename":name})
 
-def binary_hash(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream,"sha256").hexdigest()
-
 def snapshot(folder, ids, identity, save):
     key = digest(dict(identity=identity,prefix=token_hash(ids),format=1))
     path = folder/(key+".bin")
@@ -191,8 +186,8 @@ def snapshot(folder, ids, identity, save):
     require(result["n_restored"]==len(ids),"restore size")
     return dict(restore_s=time.monotonic()-start,restore_ms=result["timings"]["restore_ms"])
 
-def quality(ids, fixed, control, dest, vocab):
-    positions = sorted(set(range(0,len(fixed),8))|{len(fixed)-1})
+def quality(ids, fixed, control, dest, vocab, stride=8):
+    positions = sorted(set(range(0,len(fixed),stride))|{len(fixed)-1})
     result,_ = complete(ids,len(fixed),fixed=fixed,control=control,positions=positions)
     write(dest/"manifest.json",dict(prefix_sha256=token_hash(ids),fixed=fixed,positions=positions,vocab_size=vocab))
     for step in positions:
@@ -216,6 +211,10 @@ def isolated(config, folder, callback, hook=True):
     control = folder/"control"
     control.mkdir()
     env = dict(os.environ,LD_LIBRARY_PATH=config["libraries"])
+    for name in ("LD_PRELOAD","NANO_TF_DIR","NANO_SHORTCUT","NANO_BALANCE_FIXED",
+                 "NANO_BALANCE_TIMING","GGML_CPU_NANO_FUSE","LLAMA_MOE_CACHE_TRACE"):
+        env.pop(name,None)
+    env.update(config.get("features", {}))
     if hook:
         env.update(NANO_TF_DIR=str(control),LD_PRELOAD=config["hook"])
     else:
@@ -241,6 +240,11 @@ def isolated(config, folder, callback, hook=True):
                     time.sleep(1)
             else:
                 raise TimeoutError("startup")
+            maps = Path(f"/proc/{proc.pid}/maps").read_text().splitlines()
+            loaded = sorted({line.split()[-1] for line in maps if "/libllama" in line or "/libggml" in line})
+            for library in config.get("expected", []):
+                require(str(Path(library).resolve()) in loaded, "unexpected library: "+library)
+            write(folder/"loaded.json", loaded)
             load = time.monotonic()-start
             stop = threading.Event()
             monitor = threading.Thread(target=telemetry,args=(stop,folder/"telemetry.jsonl"))

@@ -1,0 +1,74 @@
+# Nano 実機ベースライン
+
+2026-12-27開始。基準ソースは main e5aa99109、比較起点 nano-rpc-base。実機の再測定は進行中。過去の最速を暫定の研究用として配備した。現行の採用判定は A を維持。
+
+## 実装と実測履歴
+
+Ryzen 7 3700X、RTX A4000 16GB、約63 GiB、NemoChonk-Nano-95B-A7B-Preview-MXFP4、画像投影はCPU、KV q8_0、FA on、534528、1 slot、batch 256、8 threads、seed 42、temperature 0。モデルロード後に40入力128生成でウォームアップ。過去の8Kは新規入力8192、1024生成、再利用0。入力IDのSHA-256は 02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3。100Kは 89d4a24c150f4aa323e28e22797b7eab333c604efe459cf274a1868219f11a5e。
+
+|構成|実行環境|過去の観測|
+|---|---|---|
+|A|fast-runtime/bin、5120 MiB、ubatch 32、固定50%|常用版の8K中央値32.975 tok/s|
+|B|Cのライブラリ、5120 MiB、ubatch 32|試験用常用条件対照との保存行一致|
+|C|overlap-libs → trial2 → fast-runtime/bin、6656 MiB、ubatch 16|8K 41.001 / 41.778 / 41.274、100K 40.210 tok/s 1回|
+|D|overlap-mask → overlap-libs → overlap-score → fast-runtime/bin、6656 MiB、ubatch 16|250K 38.691 tok/s 1回、8K固定列39.674 tok/s 1回|
+
+B～Dは NANO_BALANCE_FIXED=1、NANO_SHORTCUT=shared、GGML_CPU_NANO_FUSE=1。無効にする場合は変数を削除する。trial2のCUDAは動的調整を持つため固定フラグが必須。CではlibllamaとCPUをoverlap-libs、CUDAをtrial2から取得する。Dではlibllamaをoverlap-mask、CUDAをoverlap-scoreから取得する。過去のr1-mapsで確認した。個別のSHA-256は nano-profiles.json に格納。共通のサーバーと依存ライブラリは fast-runtime 由来。Aのビルド元全体の厳密なコミットは未確定。
+
+- [DECODE-PERFORMANCE](DECODE-PERFORMANCE.md) c00e838ef。dioはモデル読込時に直接I/Oを使い、46,512 MiBの重みをCUDA_Hostへ置く。FAは全KVを保持しながら選択上限2048を伝え、既存の疎なカーネルを選択。100Kで32.33 tok/s、従来比25.8%改善。選択行の直接参照は32.22。
+- [MOE-DECODE-SCREEN](MOE-DECODE-SCREEN.md) 共有CRFの半減期128。ミスの低CRF側をCPUへ回す。固定50%はミスに対する割合。容量変更とubatch変更を分けて判定する。6912 MiBではCUDA Graph確保に失敗。
+- [設計調査](design-study/REPORT.md) 3e303fd951。trial2はGPU側の割当と計時を変更。CPU先行、補充先行、Shared先行は依存が解けた時点で処理を開始し、合流前の待機を減らす。f6dff0c69でShortcut MoEとCPU融合を導入。融合は担当行のみ活性化と32要素単位の再量子化をまとめる。
+- [NANO-100K](NANO-100K.md) 09b0e3bed。固定列8Kで基準33.333 / 33.187、CPU先行35.111、補充先行37.788、Shared先行39.393、融合のみ33.641、併用39.592。GPUのCPU待ちは約1.8から0.097 ms/tokenへ低下。融合の2 Expert単体は288.75から175.51 µs。固定列と自然生成は別系列。
+- [NANO-OVERLAP](NANO-OVERLAP.md) 646f0c924。DはQ8_0の4ヘッドをまとめて採点し、単一クエリ・単一系列・連続KVのときにマスクを簡略化。索引スコアと選択ID、マスク108条件で一致。長文での品質は再確認が必要。
+- [ZEN2-DECODE](ZEN2-DECODE.md) 4行同時計算とプリフェッチは8スレッドで改善なし。部分再配置は全ミスで低速、損益分岐は約81～87%、加算順も変化。dynamicは平均KL 0.006583、P99 0.077312、Top1 97.66%。Q8 2ワープも品質不合格。再採用しない。
+- [DECODE-40](DECODE-40.md) 旧combinedの500Kは28.37 tok/s。Dの旧500K試験は16,384入力で中断。今回の新規500K、16K・32K正式評価は保留。
+
+## 起動・復旧
+
+Macの start-codex-nano.sh は既定 stable、明示 --profile fastest または --profile legacy、--list-profiles、--status、--list-models、--check、--fans、-C を受け付ける。Codex自身の --profile は -C の後に置く。fastest は暫定Cで過去の品質閾値外。stable と legacy は A。Linuxは systemd-run で nano-fast.service を作成。MacセッションごとにSSHで共有ロックを保持し、別のSSHトンネルを127.0.0.1へ張る。切替時は排他ロック、接続、スロット、測定ジョブを確認する。終了後に再実行する。
+
+Linuxの ~/project/llm に nano-profiles.py、nano-profiles.json、start-nano-fast.sh を配備する。python3 nano-profiles.py install C は保存済み実測ライブラリをハッシュ照合して nano-mac-rpc/profiles/C に配置する。B、Dも同様。起動時に試験ディレクトリは不要。既存の fast-runtime、linux-baseline.sh、モデルを使用する。既存配備を上書きせず、新しいハッシュは再測定後に登録する。旧スクリプトは start-nano-fast.legacy-27.sh に退避。停止後に旧ファイルを復元できる。
+
+ソースからの再構築は Linux の checkout で以下を実行する。新規出力のハッシュと実測結果は別管理する。過去のリンクは既存オブジェクトを混合したため、全体の同一性は未確認。
+
+```sh
+export NANO_CMAKE="$HOME/project/llm/.tools/cmake-3.31.8-linux-x86_64/bin/cmake"
+bash deployment/scripts/rebuild-nano-profile.sh C "$HOME/project/llm/nano-mac-rpc/rebuild-C"
+bash deployment/scripts/rebuild-nano-profile.sh D "$HOME/project/llm/nano-mac-rpc/rebuild-D"
+```
+
+## 評価
+
+Linuxの nano-mac-rpc/baseline-27 に試験専用コード、hook.so、probe、結果を保存。実行中は nano-baseline-stage1 と nano-baseline-stage2 の状態を systemctl --user status で確認する。第1段階は過去の overlap_runner.py を再利用。第2段階は nano-eval の client.py と baseline.py を利用する。単体試験12件はPython 3.10で合格。L0のキャプチャと再生は未検証、L1の状態付き層再生は未実装。
+
+```sh
+cd ~/project/llm/nano-mac-rpc/baseline-27
+python3 deployment/nano-eval/report-baseline.py "$PWD"
+bash deployment/nano-eval/run-baseline.sh "$PWD" quality
+bash deployment/nano-eval/run-baseline.sh "$PWD" calibration
+bash deployment/nano-eval/run-baseline.sh "$PWD" long
+```
+
+選定後に selected、long-quality、full に構成名を付けて実行する。完全版は16K成功後に1回。固定列は合成ログと過去の応答長を用いる。通常速度はフックなし、診断は別プロセス。旧系列の速度は生成数/秒、新系列は初回サンプルを除いた生成数/秒。比較時に定義をそろえる。256入力は128位置、8192入力は512生成の65位置。平均KL≤0.001、P99≤0.01、Top1≥99%、平均NLL差≤0.01。各構成の自己比較とA比較を分ける。KV保存はGDPとIndexerを含む。CRF・MoE・dynamic状態の復元は未確認。短縮試験は最大誤差3%以内、明確な順位逆転なしを確認する。
+
+## 過去の診断と次の課題
+
+100KのCは24.87 ms/token、250KのDは25.85 ms/token。25 msとの差はそれぞれ−0.13、+0.85 ms。Prefillは789.066秒と2100.255秒、250 tok/s目標との差は+389.066秒と+1100.255秒。100Kおよび250Kの診断は保存KVと34追加の別条件。GPU区間の重複を含む集計は足さない。250KではCPUマスク中のGPU空き0.749、索引スコアのみ1.129、GPU補充全体6.591 ms/token。単独区間を完全に除去する理論上限と実装で得られる時間は異なる。まずPrefill、次に長文の索引・マスクとGPU補充の非重複区間を測る。500Kの目標差と固定列100000生成の差は未測定。
+
+```mermaid
+sequenceDiagram
+    participant Host as CPU
+    participant GPU as CUDA
+    Host->>GPU: Routerとキャッシュ照合
+    GPU-->>Host: ミスの担当を確定
+    par CPU担当
+        Host->>Host: Expertと活性化・再量子化
+    and GPU担当
+        GPU->>GPU: 補充とヒットの処理
+        GPU->>GPU: SharedとAttention
+    end
+    Host-->>GPU: CPU結果を転送
+    GPU->>GPU: 合流と出力
+```
+
+次回のCodex向け指示。実測済みの構成、入力ID、ロード先、初期履歴を固定し、短縮試験の誤差判定後にABBAで差を確認する。PrefillとDecodeを分け、待ちを含む非重複時間を最初に特定する。品質閾値を維持し、改善幅が測定ノイズを超えた候補のみ長文へ進める。

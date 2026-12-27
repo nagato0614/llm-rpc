@@ -20,6 +20,13 @@ def encode(obj):
 def digest(obj):
     return hashlib.sha256(encode(obj)).hexdigest()
 
+def file_hash(path):
+    sha = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(8 << 20), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
 def token_hash(ids):
     return hashlib.sha256(struct.pack(f"<{len(ids)}I", *ids)).hexdigest()
 
