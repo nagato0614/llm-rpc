@@ -40,6 +40,22 @@ if (trial.stage==2) {
             const auto bytes = nano_l1::read(item.second);
             const auto found = trial.reference.find(name);
             const bool match = found!=trial.reference.end() && found->second==bytes;
+            if (!match && found!=trial.reference.end() && name.rfind("indexer_top_k-",0)==0 &&
+                    item.second->type==GGML_TYPE_I32 && bytes.size()==found->second.size()) {
+                const auto width = size_t(item.second->ne[0]);
+                const auto count = bytes.size()/sizeof(int32_t);
+                std::vector<int32_t> a(count), b(count);
+                std::memcpy(a.data(),bytes.data(),bytes.size());
+                std::memcpy(b.data(),found->second.data(),bytes.size());
+                size_t changed = 0;
+                for (size_t offset=0;offset<count;offset+=width) {
+                    std::sort(a.begin()+offset,a.begin()+offset+width);
+                    std::sort(b.begin()+offset,b.begin()+offset+width);
+                    changed += !std::equal(a.begin()+offset,a.begin()+offset+width,b.begin()+offset);
+                }
+                // Diagnostic only: retain the original byte comparison below.
+                std::fprintf(stderr,"NANO_INDEXER_DIFF %s %zu %zu\n",name.c_str(),changed,count/width);
+            }
             std::printf("tap %s %d\n",name.c_str(),match);
         }
         if (trial.selected.count(il)) std::printf("layer %d %lld\n",il,(long long)elapsed);

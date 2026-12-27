@@ -194,6 +194,9 @@ def trace(spans):
 def prepare_allowed(n):
     return SETTINGS["prepare_missing"] and (n!=500000 or SETTINGS["prepare_500k"])
 
+# Fixed replay shape based on observed request sizes. The actual turn texts are not logged.
+PREFILL_TURNS = (70,128,512,1024,1024,1197,2318)
+
 def prefill100(cfg):
     result = {0:plan(0,()),1:plan(1,()),2:[],3:[],4:[]}
     for level in (2,4):
@@ -209,6 +212,8 @@ def prefill100(cfg):
             for n in (512,2048,8192,100000):
                 result[level].append(case("cold",n,1,metric="prefill",target=250))
         result[level].append(case("restore",100000 if level==4 else 60000,2049,34,"decode",40))
+        if level==4:
+            result[level].append(case("sequence",60000+sum(PREFILL_TURNS),256,metric="prefill",target=250))
     if cfg["mode"]=="baseline":
         return result
     result[3] = [case("quality",n,1024) for n in (256,8192,100000)]

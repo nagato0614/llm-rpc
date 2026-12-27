@@ -1,6 +1,8 @@
 // Included only by the privately relinked evaluation library.
 #pragma once
 #include <vector>
+#include <algorithm>
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>

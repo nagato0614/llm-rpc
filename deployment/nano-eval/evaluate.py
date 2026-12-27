@@ -406,7 +406,7 @@ class Session:
         for row in self.rows:
             result = row.get("result",{})
             for trial in result.get("details",[[],[]])[1]:
-                if "prefill_s" not in trial or not trial.get("e2e"):
+                if "prefill_target_s" not in trial or not trial.get("e2e"):
                     continue
                 pre = trial["prefill_s"]
                 dec = trial["decode_s"]
@@ -418,6 +418,8 @@ class Session:
         self.state["unmeasured"] = [r["case"] for r in self.rows if r["status"] in ("SKIPPED","INCONCLUSIVE","INVALID","INTERRUPTED")]
         if not self.stages[4]:
             self.state["deferred"] = ["L4","500K"] if self.cfg["mode"] in ("quick","baseline") else []
+            if self.cfg["change"]=="prefill100":
+                self.state["deferred"] = ["L4"]
         if not self.stages[3]:
             self.state["deferred"].append("L3")
         self.checkpoint()
@@ -495,7 +497,7 @@ def explain(cfg, stages):
     q = cfg["quality"]
     if stages[3]:
         print(f"L3 品質は自己再現性を先に確認。平均KL≤{q['kl']}、P99≤{q['p99']}、Top1≥{q['top1']:.1%}、NLL差≤{q['nll']}。")
-    labels = {"cold":"新規入力","warm":"履歴再利用","restore":"KV復元","quality":"固定列比較",
+    labels = {"sequence":"7連続リクエスト","cold":"新規入力","warm":"履歴再利用","restore":"KV復元","quality":"固定列比較",
               "function":"機能検査","tool":"ツール呼出し","work":"固定ワークロード"}
     for level in (2,3,4):
         for case in stages[level]:

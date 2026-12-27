@@ -183,6 +183,28 @@ def function(ids, count):
 def common(left,right):
     return next((i for i,(a,b) in enumerate(zip(left,right)) if a!=b),min(len(left),len(right)))
 
+def prefill_sequence(ids, fixed, control, stop, run=complete):
+    # Prime a single slot once. Reuse the fixed generated IDs so candidates have identical inputs.
+    require(len(ids)==60000+sum(policy.PREFILL_TURNS) and len(fixed)>=256,"sequence shape")
+    history = ids[:60000]
+    run(history,1,control=control)
+    rows = []
+    cursor = len(history)
+    start = time.monotonic()
+    for size in policy.PREFILL_TURNS:
+        prompt = history+ids[cursor:cursor+size]
+        cursor += size
+        require(len(prompt)<=100000,"sequence input limit")
+        row,tokens = run(prompt,256,len(history),fixed[:256],control,stop=stop)
+        require(row["cached"]==len(history) and tokens==fixed[:256],"sequence reuse")
+        rows.append(row)
+        history = prompt+tokens[:-1]
+    total = sum(row["prefill_s"] for row in rows)
+    return dict(rows=rows,prefill=sum(policy.PREFILL_TURNS)/total,prefill_s=total,
+                e2e=time.monotonic()-start,decode_s=sum(row["decode_s"] for row in rows),
+                ttft_stats=distribution([row["ttft"] for row in rows]),
+                e2e_stats=distribution([row["e2e"] for row in rows]))
+
 def replay(turns, limit, control, run=complete):
     # Validate and slice before the clock starts. No tool execution or file reads in the loop.
     turns = list(prefix(turns,limit))

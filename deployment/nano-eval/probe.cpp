@@ -127,7 +127,11 @@ bool callback(ggml_tensor * t, bool ask, void * opaque) {
         }
     }
     if (first) c.seen.insert(c.phase+name);
-    const auto dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
+    // CUDA_Host is a CPU-accessible allocation whose owning device is CUDA.
+    // On a discrete GPU the host output is computed by the CPU backend.
+    const auto dev = ggml_backend_buffer_is_host(t->buffer)
+        ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)
+        : ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
     check(dev!=nullptr,"missing device");
     const std::string path = std::to_string(c.serial++)+".bin";
     c.log << path << ' ' << c.phase << ' ' << c.layer << ' ' << (name.empty()?"-":name)
@@ -360,6 +364,25 @@ double replay(const std::string & path, ggml_backend_t backend, bool fixture = f
             check(a==b,"output mismatch");
         }
     } else {
+        if (actual != expected && output_type == GGML_TYPE_F32) {
+            size_t different = 0, nonfinite = 0;
+            double max_abs = 0;
+            for (size_t i=0;i<actual.size();i+=sizeof(float)) {
+                float a,b;
+                std::memcpy(&a,actual.data()+i,sizeof(a));
+                std::memcpy(&b,expected.data()+i,sizeof(b));
+                if (std::memcmp(actual.data()+i,expected.data()+i,sizeof(a))!=0) {
+                    ++different;
+                    if (std::isfinite(a) && std::isfinite(b)) {
+                        max_abs = std::max(max_abs,std::abs(double(a)-b));
+                    } else {
+                        ++nonfinite;
+                    }
+                }
+            }
+            std::cerr << "difference " << path << " " << different << " " << actual.size()/sizeof(float)
+                      << " " << max_abs << " " << nonfinite << '\n';
+        }
         check(actual==expected,"output mismatch");
     }
     return elapsed;

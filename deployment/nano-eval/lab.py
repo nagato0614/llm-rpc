@@ -246,7 +246,7 @@ class Lab:
         if mode in ("op","layer"):
             return micro(model,c,folder)
         def run(control):
-            if mode not in ("work","quality") and not model.get("diagnostic") and not getattr(self,"smoke_control",None):
+            if mode not in ("work","quality","sequence") and not model.get("diagnostic") and not getattr(self,"smoke_control",None):
                 control = None
             vocab = client.fetch("/v1/models")["data"][0]["meta"]["n_vocab"]
             require(vocab==model["vocab"],"vocab mismatch")
@@ -257,6 +257,8 @@ class Lab:
             name = f'{c["kind"]}-{n}'
             ids = self.read(name)["prompt"]
             require(len(ids)==n,"input length")
+            if mode=="sequence":
+                return client.prefill_sequence(ids,self.read("continuation"),control,stop)
             if mode=="quality":
                 fixed = self.read("continuation")[:count] if "continuation" in self.manifest["files"] else self.read("work")[1]["fixed"][:count]
                 require(len(fixed)==count,"continuation")
@@ -303,7 +305,7 @@ class Lab:
             result["shared_server"] = True
             shutil.copyfile(control.parent/"telemetry.jsonl",folder/"telemetry.jsonl")
         else:
-            result = client.isolated(model,folder,run,hook=mode in ('work','quality') or model.get('diagnostic',False))
+            result = client.isolated(model,folder,run,hook=mode in ('work','quality','sequence') or model.get('diagnostic',False))
         if model.get("features",{}).get("NANO_MOE_HOST_PROFILE") and mode in ("restore","cold"):
             import analysis
             rows = analysis.moe_host((folder/"server.log").read_text().splitlines())

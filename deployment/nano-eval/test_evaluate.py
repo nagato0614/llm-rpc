@@ -60,6 +60,17 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(code,"CUTOFF")
         self.assertTrue(all(r["status"]=="SKIPPED" for r in session.rows if r["level"]>=3))
 
+    def test_prefill_sequence(self):
+        calls = []
+        def run(ids,count,possible=0,fixed=None,control=None,stop=False):
+            calls.append((len(ids),possible))
+            return dict(cached=possible,prefill_s=1,decode_s=2,ttft=1,e2e=3),fixed or [1]
+        result = client.prefill_sequence([1]*66273,[2]*256,None,False,run)
+        self.assertEqual(calls[0],(60000,0))
+        self.assertEqual([n-k for n,k in calls[1:]],list(policy.PREFILL_TURNS))
+        self.assertEqual(result["prefill"],6273/7)
+        self.assertLessEqual(calls[-1][0],100000)
+
     def test_moe_host_profile(self):
         import analysis
         row, = analysis.moe_host(["NANO_MOE_HOST 4 32 32 320 120 40 0 40 0 140 4480 1024 100 12 45"])

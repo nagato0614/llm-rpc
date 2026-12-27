@@ -1,0 +1,194 @@
+{
+  "rows": [
+    {
+      "phase": "prefill",
+      "layer": 4,
+      "us": 29891
+    },
+    {
+      "phase": "prefill",
+      "layer": 8,
+      "us": 27641
+    },
+    {
+      "phase": "prefill",
+      "layer": 17,
+      "us": 11339
+    },
+    {
+      "phase": "prefill",
+      "layer": 22,
+      "us": 9376
+    },
+    {
+      "phase": "prefill",
+      "layer": 30,
+      "us": 13248
+    },
+    {
+      "phase": "prefill",
+      "layer": 32,
+      "us": 14050
+    },
+    {
+      "phase": "decode",
+      "layer": 4,
+      "us": 1209
+    },
+    {
+      "phase": "decode",
+      "layer": 8,
+      "us": 1222
+    },
+    {
+      "phase": "decode",
+      "layer": 17,
+      "us": 1415
+    },
+    {
+      "phase": "decode",
+      "layer": 22,
+      "us": 1424
+    },
+    {
+      "phase": "decode",
+      "layer": 30,
+      "us": 1020
+    },
+    {
+      "phase": "decode",
+      "layer": 32,
+      "us": 1241
+    }
+  ],
+  "steps": [
+    {
+      "phase": "prefill",
+      "state_bytes": 101407084,
+      "taps": {
+        "l_out-3": true,
+        "ffn_moe_slots-4": true,
+        "ffn_moe_topk-4": true,
+        "l_out-4": true,
+        "l_out-7": true,
+        "ffn_moe_slots-8": true,
+        "ffn_moe_topk-8": true,
+        "l_out-8": true,
+        "l_out-16": true,
+        "ffn_moe_slots-17": true,
+        "ffn_moe_topk-17": true,
+        "indexer_top_k-17": false,
+        "l_out-17": true,
+        "l_out-21": true,
+        "ffn_moe_slots-22": true,
+        "ffn_moe_topk-22": true,
+        "indexer_top_k-22": false,
+        "l_out-22": true,
+        "l_out-29": true,
+        "ffn_moe_slots-30": true,
+        "ffn_moe_topk-30": true,
+        "l_out-30": true,
+        "l_out-31": true,
+        "ffn_moe_slots-32": true,
+        "ffn_moe_topk-32": true,
+        "indexer_top_k-32": false,
+        "l_out-32": true,
+        "sequence": true
+      }
+    },
+    {
+      "phase": "decode",
+      "state_bytes": 101581932,
+      "taps": {
+        "l_out-3": true,
+        "ffn_moe_slots-4": true,
+        "ffn_moe_topk-4": true,
+        "l_out-4": true,
+        "l_out-7": true,
+        "ffn_moe_slots-8": true,
+        "ffn_moe_topk-8": true,
+        "l_out-8": true,
+        "l_out-16": true,
+        "ffn_moe_slots-17": true,
+        "ffn_moe_topk-17": true,
+        "indexer_top_k-17": false,
+        "l_out-17": true,
+        "l_out-21": true,
+        "ffn_moe_slots-22": true,
+        "ffn_moe_topk-22": true,
+        "indexer_top_k-22": false,
+        "l_out-22": true,
+        "l_out-29": true,
+        "ffn_moe_slots-30": true,
+        "ffn_moe_topk-30": true,
+        "l_out-30": true,
+        "l_out-31": true,
+        "ffn_moe_slots-32": true,
+        "ffn_moe_topk-32": true,
+        "indexer_top_k-32": false,
+        "l_out-32": true,
+        "sequence": true
+      }
+    }
+  ],
+  "cache": [
+    {
+      "phase": "prefill",
+      "groups": 1,
+      "restored_slots": 457,
+      "learning_bytes": 42720
+    },
+    {
+      "phase": "decode",
+      "groups": 1,
+      "restored_slots": 123,
+      "learning_bytes": 42720
+    }
+  ],
+  "passed": false,
+  "missing": [],
+  "mismatches": [
+    "prefill/indexer_top_k-17",
+    "prefill/indexer_top_k-22",
+    "prefill/indexer_top_k-32",
+    "decode/indexer_top_k-17",
+    "decode/indexer_top_k-22",
+    "decode/indexer_top_k-32"
+  ],
+  "indexer_differences": [
+    {
+      "tap": "indexer_top_k-17",
+      "changed_rows": 0,
+      "rows": 32
+    },
+    {
+      "tap": "indexer_top_k-22",
+      "changed_rows": 0,
+      "rows": 32
+    },
+    {
+      "tap": "indexer_top_k-32",
+      "changed_rows": 0,
+      "rows": 32
+    },
+    {
+      "tap": "indexer_top_k-17",
+      "changed_rows": 0,
+      "rows": 1
+    },
+    {
+      "tap": "indexer_top_k-22",
+      "changed_rows": 0,
+      "rows": 1
+    },
+    {
+      "tap": "indexer_top_k-32",
+      "changed_rows": 0,
+      "rows": 1
+    }
+  ],
+  "profile": "B private relink, NANO_PREFILL_SHORTCUT=1",
+  "length": 8192,
+  "ubatch": 32,
+  "layer_library_sha256": "7b731249293d569eed2d2f4a28149edd095b2cd109737de721567f40c1a8572b"
+}
