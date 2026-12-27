@@ -21,6 +21,8 @@ For Linux-only inference, run `~/project/llm/start-nano-fast.sh` on Linux or lau
 
 ### Linuxのファンをセッション中だけ100%にする
 
+Macの `./start-codex-nano.sh --memory off` は既定で、保存済みメモリーの読み込みと新しい会話からのメモリー生成を無効にする。`--memory on` で両方を有効にする。指定はその起動だけに適用し、会話履歴の保存は継続する。
+
 Macで `~/project/llm/start-codex-nano.sh --fans on` を実行する。`--fans off` または省略時はファンを操作しない。Codexの引数はその後に渡せる。ONのセッションが複数あれば、最後の終了時に開始前の自動制御または手動設定に戻す。LinuxのヘルパーはSSHの標準入力が閉じたときに復元する。強制電源断・ヘルパーの強制終了後に保存状態が残っていれば次のON起動時に復元を試みる。
 
 対象はNVMLから制御できるNVIDIAファンと、Linux hwmonに `pwmN` と `pwmN_enable` が公開されている系統。起動時にそれぞれの数を表示する。このX570 AORUS ELITEでは確認時点でGPUが1基、マザーボードのPWMが0系統だった。ケース・CPUファンまで操作するには対応する制御端子がLinuxに公開されている必要がある。現在の対象はLinuxのチェックアウトで `deployment/scripts/nano-full-fans.py --probe` を実行すると確認できる。

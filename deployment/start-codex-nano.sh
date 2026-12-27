@@ -3,9 +3,11 @@
 set -euo pipefail
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 fans=off
+memory=off
 profile=stable
-while [[ ${1:-} == --fans || ${1:-} == --profile ]]; do
+while [[ ${1:-} == --fans || ${1:-} == --profile || ${1:-} == --memory ]]; do
     case "$1:${2:-}" in
+        --memory:on|--memory:off) memory=$2 ;;
         --fans:on|--fans:off) fans=$2 ;;
         --profile:stable|--profile:fastest|--profile:legacy) profile=$2 ;;
         *) echo "Invalid option: $1 ${2:-}" >&2; exit 2 ;;
@@ -13,8 +15,9 @@ while [[ ${1:-} == --fans || ${1:-} == --profile ]]; do
     shift 2
 done
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo "Usage: $0 [--profile stable|fastest|legacy] [--fans on|off] [--status | --list-profiles | --stop] [--check | --list-models | Codex arguments...]"
+    echo "Usage: $0 [--profile stable|fastest|legacy] [--fans on|off] [--memory on|off] [--status | --list-profiles | --stop] [--check | --list-models | Codex arguments...]"
     echo "--fans on: Linuxの制御可能なファンをセッション中100%に設定（既定off）"
+    echo "--memory on|off: メモリーの読み込みと生成をまとめて切り替え（既定off）"
     echo "Example: $0 -C ~/project/my-app"
     exit 0
 fi
@@ -84,4 +87,9 @@ case "${1:-}" in
     --check|--list-models) args+=("$1"); shift ;;
 esac
 unset LOCAL_LLM_API_KEY
-python3 "$here/codex-local.py" "${args[@]}" -- "$@" 3>&- 4>&-
+memory_enabled=false
+if [[ $memory == on ]]; then memory_enabled=true; fi
+python3 "$here/codex-local.py" "${args[@]}" -- \
+    -c "features.memories=$memory_enabled" \
+    -c "memories.use_memories=$memory_enabled" \
+    -c "memories.generate_memories=$memory_enabled" "$@" 3>&- 4>&-
