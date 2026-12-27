@@ -1,5 +1,7 @@
 // Diagnostic-only GGML capture and isolated execution. Build against the exact fork ABI.
+#ifndef NANO_GGML_ONLY
 #include "llama.h"
+#endif
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
@@ -64,6 +66,7 @@ void save(std::ofstream & f, ggml_tensor * t) {
     f.write(data.data(),data.size());
 }
 
+#ifndef NANO_GGML_ONLY
 struct capture {
     std::string folder;
     std::string phase;
@@ -118,7 +121,7 @@ bool callback(ggml_tensor * t, bool ask, void * opaque) {
         return true;
     }
     for (auto * src : t->src) {
-        if (src && (!src->buffer || src->extra || !ggml_is_contiguous(src))) {
+        if (src && (!src->buffer || src->extra || (!ggml_is_contiguous(src) && t->op!=GGML_OP_FLASH_ATTN_EXT))) {
             c.log << "skip " << c.phase << ' ' << c.layer << ' ' << ggml_op_name(t->op) << '\n';
             return true;
         }
@@ -232,20 +235,26 @@ void record(const char * model, const char * tokens, const char * folder, bool l
     llama_model_free(m);
 }
 
+#endif
+
 ggml_tensor * tensor(ggml_context * ctx, std::ifstream & in, bytes & data) {
     const auto s = get<shape>(in);
     auto * t = ggml_new_tensor(ctx,s.type,GGML_MAX_DIMS,s.ne);
-    check(ggml_nbytes(t)==s.size,"layout size");
+
     for (int i=0;i<GGML_MAX_DIMS;++i) {
-        check(s.ne[i]==1 || s.nb[i]==t->nb[i],"layout stride");
+        if (s.ne[i]>1 && s.nb[i]!=t->nb[i]) {
+            check(i>0 && s.nb[i]>=ggml_type_size(s.type),"layout stride");
+            t->nb[i] = s.nb[i];
+        }
     }
+    check(ggml_nbytes(t)==s.size,"layout size");
     data.resize(s.size);
     in.read(data.data(),data.size());
     check(bool(in),"payload");
     return t;
 }
 
-double replay(const std::string & path, ggml_backend_t backend, bool fixture = false) {
+double replay(const std::string & path, ggml_backend_t backend, bool fixture = false, const std::string & dump = "") {
     std::ifstream in(path,std::ios::binary);
     auto * ctx = ggml_init({ggml_tensor_overhead()*(GGML_MAX_SRC+1)+ggml_graph_overhead(),nullptr,true});
     check(ctx,"context");
@@ -273,6 +282,7 @@ double replay(const std::string & path, ggml_backend_t backend, bool fixture = f
     if (src[0] && !ggml_backend_buffer_is_host(buf)) {
         auto * host_ctx = ggml_init({ggml_tensor_overhead(),nullptr,true});
         auto * host = ggml_dup_tensor(host_ctx,src[0]);
+        std::memcpy(host->nb,src[0]->nb,sizeof(host->nb));
         auto * host_buf = ggml_backend_alloc_ctx_tensors_from_buft(host_ctx,ggml_backend_cpu_buffer_type());
         check(host_buf,"host buffer");
         ggml_backend_tensor_set(host,inputs[0].data(),0,inputs[0].size());
@@ -291,6 +301,20 @@ double replay(const std::string & path, ggml_backend_t backend, bool fixture = f
         check(ggml_backend_graph_compute(backend,graph)==GGML_STATUS_SUCCESS,"compute");
         ggml_backend_synchronize(backend);
     };
+    if (!dump.empty()) {
+        check(op==GGML_OP_FLASH_ATTN_EXT,"attention only");
+        for (int i=0;i<3;++i) {
+            const float fill = i==0 ? 0.0f : i==1 ? -123.0f : 17.0f;
+            std::vector<float> initial(expected.size()/sizeof(float),fill);
+            ggml_backend_tensor_set(out,initial.data(),0,expected.size());
+            compute();
+            bytes values(expected.size());
+            ggml_backend_tensor_get(out,values.data(),0,values.size());
+            std::ofstream file(dump+"."+std::to_string(i),std::ios::binary);
+            file.write(values.data(),values.size());
+            check(bool(file),"dump");
+        }
+    }
     compute();
     const auto start = clock_type::now();
     for (int i=0;i<3;i++) compute();
@@ -301,15 +325,27 @@ double replay(const std::string & path, ggml_backend_t backend, bool fixture = f
     const auto output_type = out->type;
     const auto width = out->ne[0];
     ggml_free(ctx);
+    if (op==GGML_OP_FLASH_ATTN_EXT && fixture) {
+        std::ofstream file(path+".gpu",std::ios::binary);
+        file.write(actual.data(),actual.size());
+        check(bool(file),"attention output");
+    }
+    if (!dump.empty()) return elapsed;
     if (fixture && output_type == GGML_TYPE_F32) {
+        size_t mismatches = 0;
         for (size_t i=0;i<actual.size();i+=sizeof(float)) {
             float a,b;
             std::memcpy(&a,actual.data()+i,sizeof(a));
             std::memcpy(&b,expected.data()+i,sizeof(b));
             if (!(std::isfinite(a) && std::isfinite(b) && std::abs(a-b)<=1e-4f*(1+std::abs(b)))) {
-                std::cerr << "fixture mismatch " << path << " " << i/4 << " " << a << " " << b << '\n';
-                throw std::runtime_error("fixture mismatch");
+                ++mismatches;
+                if (mismatches==1) std::cerr << "fixture mismatch " << path << " " << i/4 << " " << a << " " << b << '\n';
             }
+        }
+        if (mismatches && op==GGML_OP_FLASH_ATTN_EXT) {
+            std::cerr << "strict_attention " << path << " " << mismatches << '\n';
+        } else if (mismatches) {
+            throw std::runtime_error("fixture mismatch");
         }
     } else if (op==GGML_OP_TOP_K) {
         // The GGML contract does not specify the order of the returned indices.
@@ -406,10 +442,20 @@ int main(int argc, char ** argv) try {
         fixtures(argv[2]);
         return 0;
     }
+    if (argc==4 && (std::string(argv[1])=="attention" || std::string(argv[1])=="attention-cpu")) {
+        auto * backend = std::string(argv[1])=="attention-cpu" ? ggml_backend_cpu_init() :
+                ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU,nullptr);
+        check(backend,"backend required");
+        replay(argv[2],backend,false,argv[3]);
+        ggml_backend_free(backend);
+        return 0;
+    }
+#ifndef NANO_GGML_ONLY
     if (argc==5 && (std::string(argv[1])=="capture" || std::string(argv[1])=="layers")) {
         record(argv[2],argv[3],argv[4],std::string(argv[1])=="layers");
         return 0;
     }
+#endif
     check(argc==3 && std::string(argv[1])=="replay","usage: probe replay DIRECTORY");
     const std::string folder=argv[2];
     std::ifstream index(folder+"/index");

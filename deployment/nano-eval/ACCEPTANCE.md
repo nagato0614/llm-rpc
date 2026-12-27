@@ -1,5 +1,7 @@
 # Nano 評価基盤の受け入れ記録
 
+2026-12-28の再試験と数値差の分析は [ATTENTION.md](ATTENTION.md) を参照。以下は前回の記録。
+
 2026-12-27。比較起点は nano-rpc-base（cf11ccf42）。着手時のMac、Linux、GitHub mainは ef884dd14。Macの telemetry.py、test-expert-parallel.py と未追跡の analyze-expert-utilization.py は既存作業。Linuxは着手時にclean。常用サーバーを停止せず、専用ポート18080と専用の状態ディレクトリを使用。
 
 ## 再実行

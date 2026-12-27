@@ -68,23 +68,47 @@ def native(config, mode, folder):
         require(0<float(ms)<float("inf"),"invalid micro timing")
         rows.append(dict(path=path,phase=phase,layer=int(layer),name=name,device=device,op=op,ms=float(ms),
                          source="fixture" if path.startswith("fixture-") else "capture"))
+    attention_report = None
+    if mode=="op" and policy.SETTINGS.get("smoke"):
+        import attention
+        path = folder/"fixture-0.bin"
+        require(path.is_file() and (folder/"fixture-0.bin.gpu").is_file(),"missing attention outputs")
+        prefix = folder/"upstream"
+        env = dict(os.environ,LD_LIBRARY_PATH=config["upstream"]+":"+config["libraries"])
+        with (folder/"backend.log").open("a") as log:
+            subprocess.run([config["micro"],"attention",str(path),str(prefix)],env=env,stdout=log,stderr=log,
+                           timeout=policy.SETTINGS["timeout"]["probe"],check=True)
+        require(len({file_hash(folder/f"upstream.{i}") for i in range(3)})==1,"unstable upstream reference")
+        links = subprocess.check_output(["ldd",config["micro"]],env=env,text=True)
+        require(all(str(Path(config["upstream"])/name) in links for name in ("libggml.so.1","libggml-cuda.so.1")),
+                "upstream backend not loaded")
+        attention_report = attention.verify(path,folder/"fixture-0.bin.gpu",folder/"upstream.0",config["stages"])
+        require(any(r["path"]==path.name and r["name"]=="Attention" for r in rows),"attention execution missing")
     transfers = []
     mismatches = []
     for line in (folder/"backend.log").read_text().splitlines():
         if line.startswith("mismatch "):
             mismatches.append(line)
+        if line.startswith("strict_attention "):
+            _,path,count = line.split()
+            if Path(path).name!="fixture-0.bin" or not attention_report or int(count)!=len(attention_report["original"]["failed"]):
+                mismatches.append(line)
         if line.startswith("transfer "):
             _,path,size,ms = line.split()
             transfers.append(dict(path=Path(path).name,bytes=int(size),ms=float(ms)))
     if policy.SETTINGS.get("smoke"):
         require(any(r["source"]=="capture" for r in rows) or mismatches,"missing real model operations")
+        require(any(r["source"]=="capture" and r["name"]=="Attention" and r["phase"]=="prefill" for r in rows),
+                "missing Prefill Attention capture")
+        if not attention_report["passed"]:
+            mismatches.append("independent attention check failed")
     coverage = {(r["phase"],r["name"]) for r in rows}
     coverage.update((r["phase"],"transfer") for r in rows for t in transfers if t["path"]==r["path"])
     if mode=="layer":
         coverage = {(r["phase"],r["layer"]) for r in rows}
     expected = {(p,k) for p in ("prefill","decode") for k in (policy.OPS if mode=="op" else policy.LAYERS)}
     return dict(rows=rows,transfers=transfers,missing=sorted(expected-coverage),
-                mismatches=mismatches,isolated_nodes_only=True,passed=mode=="op" and not (expected-coverage) and not mismatches)
+                attention=attention_report,mismatches=mismatches,isolated_nodes_only=True,passed=mode=="op" and not (expected-coverage) and not mismatches)
 
 def layer_result(text):
     rows,steps,cache = [],[],[]

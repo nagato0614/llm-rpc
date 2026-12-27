@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,7 @@ def merge(base,changes):
 
 def options(argv):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--acceptance",action="store_true",help="offline tests, isolated L0-L3 smoke and synthetic L4")
     parser.add_argument("--self-test",action="store_true",help="offline regression suite")
     parser.add_argument("--mode",choices=MODES)
     parser.add_argument("--through",choices=("L1","L2","L3"),help="quick only: stop after the specified stage")
@@ -50,6 +52,10 @@ def options(argv):
     parser.add_argument("--mock",action="store_true",help="synthetic fixtures and local HTTP server")
     parser.add_argument("--foreground",action="store_true",help="run in this terminal")
     args = parser.parse_args(argv)
+    if args.acceptance:
+        data.require(not any((args.candidates,args.mock,args.resume,args.through,args.mode,args.target,args.profile,args.change,args.config)),
+                     "acceptance uses its own fixed configuration")
+        args.config = HERE/"acceptance.json"
     if args.candidates:
         data.require(args.mode=="candidate" and not args.profile and not args.resume and not args.status
                      and len(set(args.candidates))==len(args.candidates),"use --mode candidate with distinct profiles")
@@ -495,6 +501,10 @@ def main(argv=None):
         explain(cfg,policy.stages(cfg))
         return 0
     if args.status:
+        if args.acceptance:
+            runs = sorted(root.glob("accept-*/status.json"),key=lambda p:p.stat().st_mtime)
+            if runs:
+                root = runs[-1].parent
         status(root)
         return 0
     stages = policy.stages(cfg)
@@ -513,6 +523,10 @@ def main(argv=None):
                         *argv,"--foreground"],check=True)
         return 0
     root.mkdir(parents=True,exist_ok=True,mode=0o700)
+    if args.acceptance:
+        root = Path(tempfile.mkdtemp(dir=root,prefix="accept-"))
+        cfg["root"] = str(root)
+        print("Acceptance directory",root,flush=True)
     lock = (root/"evaluation.lock").open("a")
     try:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -533,6 +547,15 @@ def main(argv=None):
     for sig in (signal.SIGINT,signal.SIGTERM):
         signal.signal(sig,interrupted)
     try:
+        if args.acceptance:
+            session.checkpoint(dict(phase="self-test"))
+            result = subprocess.run([sys.executable,str(HERE/"evaluate.py"),"--self-test"],capture_output=True,text=True,
+                                    timeout=cfg["timeout"]["probe"])
+            (root/"self-test.jsonl").write_text(result.stdout)
+            cases = [json.loads(line) for line in result.stdout.splitlines()]
+            session.state["regression"] = dict(count=len(cases),exit=result.returncode)
+            data.require(result.returncode==0 and len(cases)>=48 and all(c["status"]=="PASS" for c in cases),
+                         "offline regression failure: "+result.stderr)
         if args.mock:
             import simulation
             runner = simulation.prepare(session)
@@ -549,6 +572,27 @@ def main(argv=None):
             runner = lab.Lab(config)
         session.attach(runner)
         code = session.pipeline()
+        if args.acceptance:
+            session.checkpoint(dict(phase="synthetic L4"))
+            mock = root/"synthetic.json"
+            data.write(mock,dict(root=str(root/"control"),mode="candidate",profile="B",
+                                 calibration={m:[[40,40],[35,35]] for m in policy.METRICS}))
+            subprocess.run([sys.executable,str(HERE/"evaluate.py"),"--mock","--config",str(mock)],
+                           timeout=cfg["timeout"]["probe"],check=True)
+            summary = lab.load(root/"control/mock/status.json")
+            rows = lab.load(Path(summary["report"]))["rows"]
+            formal = [r for r in rows if r["level"]==4]
+            data.require(summary["mock"] and formal and all(r["status"]=="PASSED" for r in formal),"synthetic L4")
+            session.state["synthetic_l4"] = dict(count=len(formal),report=summary["report"],status=summary["status"])
+            data.require(environment.source()==identity,"source changed during acceptance")
+            data.require(all(data.file_hash(p)==v for model in runner.models for p,v in model["artifacts"].items()
+                             if p!=model["model"]),"build changed during acceptance")
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                probe.bind(("127.0.0.1",cfg["port"]))
+            data.require(not subprocess.check_output(["nvidia-smi","--query-compute-apps=pid","--format=csv,noheader"]).strip(),
+                         "GPU process still active")
+            session.state["recovery"] = "GPU idle, loopback port released"
         if cfg["diagnostics"] and not cfg["mock"] and cfg["mode"]!="quick":
             session.state["diagnostics"] = [runner.diagnose(i) for i in (0,1)]
         return session.finish(code)

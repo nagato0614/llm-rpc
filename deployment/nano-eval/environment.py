@@ -26,7 +26,7 @@ def source():
                 diff=data.digest(git("diff","--binary","HEAD").hex()),
                 status=git("status","--porcelain").decode().splitlines(),
                 code={p.name:data.file_hash(p) for p in sorted(HERE.iterdir())
-                      if p.suffix in (".cpp",".py",".json",".sh",".inc",".h") and p.name!="baseline-results.json"},
+                      if p.suffix in (".cpp",".py",".json",".sh",".inc",".h",".cu") and p.name!="baseline-results.json"},
                 profiles=data.file_hash(DEPLOY/"nano-profiles.json"))
 
 def command(args, timeout, **kw):
@@ -109,10 +109,43 @@ def binaries(cfg, root, key, identity, candidate):
         raise ValueError(str(error)) from error
     return ROOT/"fast-runtime/bin" if key=="A" else ROOT/"profiles"/key
 
+def upstream(root,cfg):
+    """Build the pinned upstream GGML in a private directory, never in the runtime tree."""
+    base = "cf11ccf42ac683a251039bb1353d98f52855d5b3"
+    data.require(subprocess.check_output(["git","-C",str(REPO),"rev-parse","nano-rpc-base"],text=True).strip()==base,"upstream tag")
+    dest = Path.home()/".local/state/nano-acceptance/reference"/base
+    cmake = str(Path(cfg["cmake"]).expanduser())
+    compiler = Path("/usr/local/cuda/bin/nvcc")
+    data.require(compiler.is_file(),"CUDA compiler")
+    env = dict(os.environ,PATH=str(compiler.parent)+":"+os.environ["PATH"])
+    timeout = cfg["timeout"]["build"]
+    def build(path):
+        path.mkdir()
+        with (path/"build.log").open("w") as log:
+            archive = path/"source.tar"
+            with archive.open("wb") as stream:
+                command(["git","-C",str(REPO),"archive",base],timeout,stdout=stream)
+            command(["tar","-xf",str(archive),"-C",str(path)],timeout)
+            archive.unlink()
+            flags = ["-DCMAKE_BUILD_TYPE=Release","-DGGML_CUDA=ON","-DCMAKE_CUDA_ARCHITECTURES=86",
+                     "-DLLAMA_BUILD_TESTS=OFF","-DLLAMA_BUILD_EXAMPLES=OFF","-DLLAMA_BUILD_TOOLS=OFF","-DBUILD_SHARED_LIBS=ON"]
+            command([cmake,"-S",str(path),"-B",str(path/"full"),*flags],timeout,env=env,stdout=log,stderr=log)
+            command([cmake,"--build",str(path/"full"),"-j","6","--target","ggml"],timeout,env=env,stdout=log,stderr=log)
+        data.write(path/"manifest.json",{"base":base,"files":{p.name:data.file_hash(p) for p in (path/"full/bin").glob("libggml*.so.*")}})
+    atomic_folder(dest,build)
+    manifest = lab.load(dest/"manifest.json")
+    lib = dest/"full/bin"
+    data.require(manifest["base"]==base and manifest["files"]=={p.name:data.file_hash(p) for p in lib.glob("libggml*.so.*")}
+                 and (lib/"libggml-cuda.so.1").is_file(),"upstream library mismatch")
+    return lib
+
+
 def helpers(cfg, root, binary, identity):
     includes = ["-I"+str(REPO/"include"),"-I"+str(REPO/"ggml/include")]
     files = [HERE/"probe.cpp",HERE/"sampler.cpp",DEPLOY/"design-study/evidence/fixed-logits.cpp.txt"]
-    name = data.digest([identity,[data.file_hash(p) for p in files],data.file_hash(binary/"libllama.so.1")])
+    if cfg["smoke"]:
+        files.append(HERE/"attention.cu")
+    name = data.digest([identity,[data.file_hash(p) for p in files],data.file_hash(binary/"libllama.so.1"),cfg["smoke"]])
     def build(path):
         path.mkdir()
         base = ["c++","-std=c++17","-O2",*includes]
@@ -120,7 +153,9 @@ def helpers(cfg, root, binary, identity):
         command([*base,str(files[0]),"-L"+str(binary),"-Wl,-rpath-link,"+str(binary),
                  "-l:libllama.so.1","-l:libggml.so.1","-l:libggml-base.so.1","-l:libggml-cpu.so.1","-ldl",
                  "-o",str(path/"probe")],cfg["timeout"]["build"])
-        data.write(path/"hashes.json",{n:data.file_hash(path/n) for n in ("hook.so","probe")})
+        if cfg["smoke"]:
+            command(["/usr/local/cuda/bin/nvcc","-O2","-arch=sm_86",str(HERE/"attention.cu"),"-o",str(path/"stages")],cfg["timeout"]["build"])
+        data.write(path/"hashes.json",{p.name:data.file_hash(p) for p in path.iterdir()})
     path = atomic_folder(root/"helpers"/name,build)
     for file,sha in lab.load(path/"hashes.json").items():
         data.require(data.file_hash(path/file)==sha,"changed helper")
@@ -156,6 +191,12 @@ def model(cfg, root, key, identity, candidate):
                   hook=str(helpers_dir/"hook.so"),micro=str(helpers_dir/"probe"),native_probe=True,
                   artifacts=hashes,features=features,identity=identity,profile=key,
                   probe_env=dict(NANO_PROBE_CACHE_MIB=str(spec["cache"]),NANO_PROBE_UBATCH=str(spec["ubatch"])))
+    if cfg["smoke"]:
+        ref = upstream(root,cfg)
+        result["upstream"] = str(ref)
+        result["stages"] = str(helpers_dir/"stages")
+        hashes[result["stages"]] = data.file_hash(result["stages"])
+        hashes.update({str(p):data.file_hash(p) for p in ref.glob("libggml*.so.*")})
     if not cfg["layer_adapter"] and not (candidate and cfg["build"]):
         import layer_build
         layer = layer_build.build(root,ROOT,base,cfg["timeout"]["build"])

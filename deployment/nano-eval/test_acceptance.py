@@ -252,3 +252,24 @@ class Acceptance(unittest.TestCase):
             client.telemetry(stop,out,None,[],True,ready)
             self.assertTrue(ready.is_set())
             self.assertEqual(client.summarize_telemetry(out)["samples"],1)
+
+    def test_attention_negative(self):
+        import attention
+        ref = [0.25,0.5,-0.25]
+        good = [0.25,0.50019,-0.25]
+        weight = [0.25,0.5,0.25]
+        verify = lambda gpu,upstream: attention.compare_mixed(ref,gpu,upstream,ref,weight,good)
+        result = verify(good,good)
+        self.assertEqual(result["original"]["failed"],[1])
+        self.assertTrue(result["passed"])
+        self.assertFalse(verify([0.25,0.5002,-0.25],good)["passed"])
+        bad = [0.25,0.51,-0.25]
+        self.assertFalse(verify(bad,bad)["passed"])
+        self.assertRaises(ValueError,verify,[float("nan"),0.5,-0.25],good)
+
+    def test_acceptance_scope(self):
+        _,cfg = evaluate.options(["--acceptance"])
+        self.addCleanup(policy.configure,policy.DEFAULT)
+        self.assertEqual((cfg["mode"],cfg["target"],cfg["smoke"]),("quick","all",True))
+        self.assertFalse(policy.stages(cfg)[4])
+        self.assertRaises(ValueError,evaluate.options,["--acceptance","--mock"])
