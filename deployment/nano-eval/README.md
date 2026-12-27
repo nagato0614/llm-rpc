@@ -1,6 +1,6 @@
 # Nano評価基盤
 
-単一コマンドの [運用手順と判定仕様](EVALUATION.md) を参照。以下は既存の低レベルCLIの説明。
+単一コマンドの [運用手順と判定仕様](EVALUATION.md) と [受け入れ記録](ACCEPTANCE.md) を参照。以下は既存の低レベルCLIの説明。
 
 対象はLinuxのRyzen 7 3700X、RTX A4000 16GB、RAM 62.74 GiB、NemoChonk Nano MXFP4、KV q8_0、1スロット、534528コンテキスト。既存の常用サービスと独立した試験用ビルドを使う。2026-12-27時点の実装状況は以下の通り。
 
@@ -14,7 +14,7 @@
 
 ## 現状調査
 
-main は 09b0e3bed。比較起点 nano-rpc-base。Linuxの同一HEADで [trial2差分](../design-study/trial2-vs-main.patch) の適用チェックに成功。Linuxの logs/moe-screen-dec27/trial2 に残る実験ソースと複製のSHA-256は一致した。llama-moe-cache.cpp は 92d07372…、internal-ops.cu は 835a7830…、nano-balance.h は 98c21dd…。実験は既存オブジェクトを使い、2ライブラリを優先ロードした。ビルド再現性は未確認。詳細は [設計調査](../design-study/REPORT.md) と [過去の品質評価](../NANO-100K.md)。
+初期調査時の main は 09b0e3bed。比較起点 nano-rpc-base。Linuxの同一HEADで [trial2差分](../design-study/trial2-vs-main.patch) の適用チェックに成功。Linuxの logs/moe-screen-dec27/trial2 に残る実験ソースと複製のSHA-256は一致した。llama-moe-cache.cpp は 92d07372…、internal-ops.cu は 835a7830…、nano-balance.h は 98c21dd…。実験は既存オブジェクトを使い、2ライブラリを優先ロードした。ビルド再現性は未確認。詳細は [設計調査](../design-study/REPORT.md) と [過去の品質評価](../NANO-100K.md)。
 
 | 参考資料 | 条件と解釈 |
 |---|---|
@@ -138,7 +138,7 @@ L0は10秒、L1は30秒を準備済みの試験時間の目標とする。L0のp
 
 L1の内蔵再生は単一コマンドが作成した layer_library と layer_ids_sha256 を使用する。setup.py で任意のバイナリを指定する場合は layer_adapter の絶対パスと artifacts のSHA-256を追加する。実行契約は adapter request.json response.json。各phaseと層番号nameの組についてms、reference_sha256、output_sha256、stateの配列を返す。stateにはactivation、kv、indexer、router、experts、cacheを含める。MQA/GDPを含む層の入出力、KV更新、分担と合流を通常推論に照合する。外部アダプタの検証は返却メタデータの整合性まで。
 
-L2の状態は /slots/0 のsaveとrestore。llama-context.cppのstate_seq_write_dataからhybrid、recurrent、hybrid-idxの各state_writeに進む。Attention KV、GDPの再帰メモリ、Indexerは対象。CRF、MoE重みキャッシュ、dynamicの学習状態の保存経路は確認できない。復元前に40入力・128生成で標準化し、同じ入力IDを再送して再利用数を確認する。復元時間は別欄。状態キーはモデル、構成、ライブラリ、入力ID、形式を含む。変更した場合は再作成する。復元後の入力は最後の1 IDが再処理され得る。短縮目標は8K、100K、250K、500Kの順に30、60、120、180秒。256～1024生成と500Kの2048生成を使う。
+L2の状態は /slots/0 のsaveとrestore。llama-context.cppのstate_seq_write_dataからhybrid、recurrent、hybrid-idxの各state_writeに進む。Attention KV、GDPの再帰メモリ、Indexerは対象。CRF、MoE重みキャッシュ、dynamicの学習状態の保存経路は確認できない。復元前に40入力・128生成で標準化し、末尾34 IDを除いた接頭辞を復元して入力全体を送信する。接頭辞全数の再利用を要求する。復元時間は別欄。状態キーはモデル、構成、ライブラリ、入力ID、形式を含む。変更した場合は再作成する。追加の34 IDは毎回新規処理する。短縮目標は8K、100K、250K、500Kの順に30、60、120、180秒。256～1024生成と500Kの2048生成を使う。
 
 L3は全語彙FP32を位置0、8刻み、末尾に保存。基準の再実行を先に比較し、続いて候補を比較する。平均KL≤0.001、P99 KL≤0.01、Top1一致率≥99%、平均NLL悪化≤0.01を各入力に適用。基準が自己再現に失敗したら止める。非決定性を調査し閾値は維持する。機能試験は [データ仕様](DATA.md) を参照。
 
@@ -160,7 +160,7 @@ workは累計100000生成で2400秒以内。必要実効速度は約41.67 tok/s�
 
 Aは基準、Bは候補。ABBAABで各3点。試験ごとに新しいプロセスを使い、work内だけ継続する。ノイズ幅は各系列の最大値と最小値の差の大きい方。観測範囲に基づく暫定値。changeは速度なら候補−基準、秒なら基準−候補。gapは正なら不足。改善はretainedに残す。正式目標に改善率を使わない。
 
-configのcalibrationは指標ごとに複数構成の短縮値と通常値を対にした配列。例えば {"decode":[[短縮A,通常A],[短縮B,通常B]]} の各値を数値で置換する。短縮と通常で同じ単位を使う。workでは累計時間を生成数で割り、同一単位にする。入力履歴と状態引継ぎが一致するか照合する。1K、4K、16Kの各版を完全版の対応区間と比較し、構成間の順位を確認する。相対誤差3%以内かつ明確な順位逆転なしを条件とする。現状は手入力の校正値に依存する。校正未設定なら昇格しない。
+configのcalibrationは指標ごとに複数構成の短縮値と通常値を対にした配列。例えば {"decode":[[短縮A,通常A],[短縮B,通常B]]} の各値を数値で置換する。短縮と通常で同じ単位を使う。workでは累計時間を生成数で割り、同一単位にする。入力履歴と状態引継ぎが一致するか照合する。1K、4K、16Kの各版を完全版の対応区間と比較し、構成間の順位を確認する。相対誤差3%以内かつ明確な順位逆転なしを条件とする。単一コマンドではPrefill、TTFT、Decodeの一部は短縮試行から校正する。比較データが不足する指標は設定に校正値がない場合に昇格しない。
 
 TTFTは送信開始から最初の生成IDを含むSSEまで。E2Eは応答の読み取り完了まで。サーバーのprompt_msはキャッシュ処理などを含み得る。predicted_msは初回サンプル後の生成区間。速度は生成数−1を使う。ms/tokenは1000/速度、目標25ms。Prefillは新規数/秒、目標秒は新規数/250。その他はE2Eから両区間を引いた推定値。TTFTは加算しない。SSE間隔は通知時刻で、欠落や同時通知時はnull。Samplingの時刻はサーバー内で独立に採取する。フック計時には通常処理と固定ID置換、ロジット保存を含む。
 

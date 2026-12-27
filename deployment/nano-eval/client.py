@@ -76,9 +76,9 @@ def stream(events, start, ids, count, possible, fixed=None, stop=False, control=
             ms = event.get("timings",{}).get("predicted_ms")
             if ms is not None and ms>last_ms:
                 windows.append(dict(end=indices[-1],tps=(window if last_ms else window-1)*1000/(ms-last_ms)))
+                # Compare cumulative timestamps to avoid cancellation at exactly 30 tok/s.
+                below = ms > last_ms + (window if last_ms else window-1)*1000/cutoff["slow_tps"]
                 last_ms = ms
-                rate = windows[-1]["tps"]
-                below = rate<cutoff["slow_tps"] and not math.isclose(rate,cutoff["slow_tps"],rel_tol=1e-12)
                 slow = slow+1 if below else 0
                 if stop and cutoff["slow"] and slow>=cutoff["windows"]:
                     raise SlowDecode(windows)
@@ -251,7 +251,7 @@ def summarize_telemetry(path):
                 pcie_rx_mb_s=statistics.mean(float(x[-2]) for x in pcie) if pcie else None,
                 pcie_tx_mb_s=statistics.mean(float(x[-1]) for x in pcie) if pcie else None)
 
-def telemetry(stop, out, proc, errors, mock):
+def telemetry(stop, out, proc, errors, mock, ready):
     swaps = 0
     previous = None
     old_cpu = None
@@ -259,6 +259,7 @@ def telemetry(stop, out, proc, errors, mock):
         while not stop.is_set():
             if mock:
                 print(json.dumps(dict(epoch=time.time(),mock=True)),file=stream,flush=True)
+                ready.set()
                 stop.wait(.1)
                 continue
             gpu = subprocess.run(["nvidia-smi","--query-gpu=temperature.gpu,clocks.sm,memory.used,pcie.link.gen.current,utilization.gpu,utilization.memory",
@@ -287,6 +288,7 @@ def telemetry(stop, out, proc, errors, mock):
                 return
             print(json.dumps(dict(epoch=time.time(),gpu=gpu.stdout.strip(),ram=ram,cpu_pct=cpu,
                                   pcie=pcie.stdout.splitlines()[-1] if pcie.returncode==0 and pcie.stdout else None)),file=stream,flush=True)
+            ready.set()
             stop.wait(1)
 
 def isolated(config, folder, callback, hook=True):
@@ -347,15 +349,21 @@ def isolated(config, folder, callback, hook=True):
             write(folder/"loaded.json", loaded)
             load = time.monotonic()-start
             stop = threading.Event()
+            ready = threading.Event()
             def watch():
                 try:
-                    telemetry(stop,folder/"telemetry.jsonl",proc,errors,mock)
+                    telemetry(stop,folder/"telemetry.jsonl",proc,errors,mock,ready)
                 except Exception as exc:
                     errors.append(str(exc))
                     proc.terminate()
+                finally:
+                    ready.set()
             monitor = threading.Thread(target=watch)
             monitor.start()
             try:
+                require(ready.wait(25),"telemetry startup timeout")
+                require(not errors and proc.poll() is None and (folder/"telemetry.jsonl").stat().st_size>0,
+                        "telemetry startup failed: "+"; ".join(errors))
                 result = callback(control)
                 require(not errors,"; ".join(errors))
                 require(proc.poll() is None,"server failed")

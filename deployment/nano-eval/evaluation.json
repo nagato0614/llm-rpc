@@ -1,5 +1,6 @@
 {
   "mode": "quick",
+  "smoke": false,
   "through": null,
   "profile": "stable",
   "target": "all",

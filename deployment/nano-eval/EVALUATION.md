@@ -1,11 +1,14 @@
 # Nano 単一コマンド評価
 
-2026-12-27。新しい入口は evaluate-nano.sh。Macの ~/project/llm またはLinuxの同じディレクトリで実行する。Macの --help、--explain、--dry-run はローカル。その他は既存のLinuxホストと鍵でSSH接続し、Linux側の nano-mac-rpc/src-cache/deployment を使用する。--config のパスは実行側で解決する。Linuxの実測は systemd --user の nano-evaluate に投入し、端末切断後も継続する。--foreground は同期実行。ユーザーのsystemdがログアウト後も稼働する設定を前提とする。
+2026-12-27。新しい入口は evaluate-nano.sh。Macの ~/project/llm またはLinuxの同じディレクトリで実行する。Macの --help、--self-test、--explain、--dry-run はローカル。その他は既存のLinuxホストと鍵でSSH接続し、Linux側の nano-mac-rpc/src-cache/deployment を使用する。--config のパスは実行側で解決する。Linuxの実測は systemd --user の nano-evaluate に投入し、端末切断後も継続する。--foreground は同期実行。ユーザーのsystemdがログアウト後も稼働する設定を前提とする。
+
+[受け入れ試験と実機手順](ACCEPTANCE.md) を参照。
 
 ## 起動例
 
 ```sh
 ./evaluate-nano.sh --help
+./evaluate-nano.sh --self-test
 ./evaluate-nano.sh --explain --mode candidate --profile fastest --target decode
 ./evaluate-nano.sh --dry-run
 ./evaluate-nano.sh --mode quick --through L2 --target decode --profile stable
@@ -81,17 +84,17 @@ flowchart TD
   F -->|異常| J
 ```
 
-L0は既存probeでQ8、MXFP4、GEMV、GEMM、Attention、Indexer、Top-K、MoE、転送の独立演算を検査する。未捕捉の種類は欠測。quickの実機はL0を省略し、L1と256入力のL2・L3を実行する。
+L0は既存probeでQ8、MXFP4、GEMV、GEMM、Attention、Indexer、Top-K、MoE、転送の独立演算を検査する。未捕捉の種類は欠測。通常のquickはL0を省略し、L1と256入力のL2・L3を実行する。smoke.json は実モデルの捕捉と独立演算の両方を実行する。
 
 ### L1 層再生
 
 A～Dの既存ビルドを使う場合は layer_build.py が評価用ディレクトリの layer-builds に診断専用の libllama.so.1 を作る。元の fork-bound-src と fork-bound-build のソース、コンパイル設定、オブジェクトを使用する。B～Dでは overlap-libs のモデルとMoEを使い、Dはさらに mask/trial.o をリンクする。GGMLは対象プロファイルのライブラリを使用する。ビルド入力と生成物のSHA-256は manifest.json に記録する。任意の候補ビルドは対応する layer_adapter がなければ判定保留とする。
 
-probe は16,384コンテキスト、16トークン単位の診断条件で入力を処理する。quickは256入力、その他は8192入力。末尾16トークンのPrefillと、末尾IDをもう一度与える1トークンのDecodeで、それぞれ通常グラフを実行する直前に状態を退避する。KVと再帰状態は llama_state_seq API で復元する。固定分担のMoEはLRU、CRF、スロット表、CPU割当、分担の繰越を復元し、入れ替わったスロットは元のExpert重みで再充填する。動的学習や借用中のキャッシュは対象外。
+probe は16,384コンテキスト、16トークン単位の診断条件で入力を処理する。quickは256入力、その他は8192入力。末尾16トークンのPrefillと、末尾IDをもう一度与える1トークンのDecodeで、それぞれ通常グラフを実行する直前に状態を退避する。KVと再帰状態は llama_state_seq API で復元する。固定分担のMoEはLRU、CRF、スロット表、CPU割当、分担の繰越を復元し、入れ替わったスロットは元のExpert重みで再充填する。拡張carryの学習表も復元し、バイト数を記録する。動的構成の実モデル検証は未完了。借用中のキャッシュは対象外。
 
 各層を個別に構築して順番に実行する。代表6層（4、8、17、22、30、32）には通常グラフから取得した直前のActivationを入力する。層出力、Expert選択、スロット割当、取得できた追加テンソルと最終シーケンス状態をバイト単位で照合する。結果の rows は同期待ちを含む層別実行時間（μs）、steps は照合結果、cache は復元したグループ数と再充填数。欠測は判定保留、差異は失敗。診断用の時間はL2の速度に含めない。
 
-L2は各対照と候補をABBAABの順で別プロセスとして起動。256は新規入力、長いDecodeは状態の保存・復元を使用する。Prefillは新規処理。Warm TTFTは履歴を入れてから34追加。状態は構成と入力IDのハッシュを照合する。KVだけでCRFやdynamicの履歴を復元できるとは仮定しない。既存の baseline-27 は独立した測定系列として保管する。条件が一致しない旧結果を新しい試行キャッシュに転用しない。
+L2は各対照と候補をABBAABの順で別プロセスとして起動。256は新規入力、長いDecodeでは末尾34 IDを除く接頭辞を保存・復元し、再利用数が接頭辞長に一致することを確認する。Prefillは新規処理。Warm TTFTは履歴を入れてから34追加。状態は構成と入力IDのハッシュを照合する。KVだけでCRFやdynamicの履歴を復元できるとは仮定しない。既存の baseline-27 は独立した測定系列として保管する。条件が一致しない旧結果を新しい試行キャッシュに転用しない。
 
 L3のTeacher Forcingは、Aの再現性、候補の再現性、Aとの比較の順。256入力は128位置、8K以上は8位置おきと最終位置。固定ID、全語彙FP32、温度0、seed 42を用いる。平均KL≤0.001、P99≤0.01、Top1≥0.99、平均NLL差≤0.01。基準の不一致は判定保留。検索、算術、JSON、コード、エージェントの出力とResponses APIのツール引数を検証する。外部ツールは実行しない。
 
@@ -107,9 +110,9 @@ L3のTeacher Forcingは、Aの再現性、候補の再現性、Aとの比較の�
 |Decode|1024生成の2区間が連続で30 tok/s未満の場合に停止。30ちょうどは継続|
 |L4|残りの試行が全て合格でも中央値が目標未達なら打切り。3回なら2回未達|
 |品質違反|正式評価を停止。品質と性能の判定を別に記録|
-|校正|短縮値の最大相対誤差3%以内、明確な順位逆転なし。設定された校正値を検証し、欠測なら正式移行を保留|
+|校正|短縮値の最大相対誤差3%以内、明確な順位逆転なし。同じ条件の短縮値と長い区間を比較。比較できない指標では設定値を検証し、欠測なら正式移行を保留|
 
-candidate のDecode移行は500Kの状態復元後2048生成の中央値40 tok/s以上が必要。Prefill、TTFT、E2E、workloadは各指標で改善幅がノイズを超えることを確認する。full は短縮改善による選別を省略し、演算・層・品質ゲートを維持する。正式合否は絶対値で判定する。
+candidate のDecode移行は500Kの状態復元後2048生成の中央値40 tok/s以上とノイズを超える改善が必要。Prefill、TTFT、E2E、workloadは各指標で改善幅がノイズを超えることを確認する。full は短縮改善による選別を省略し、演算・層・品質ゲートを維持する。正式合否は絶対値で判定する。
 
 |正式条件|目標|
 |---|---|

@@ -52,8 +52,11 @@ def prepare(session):
         if c["target"] is not None:
             goal = c["target"]
         multiplier = 1+.1*policy.direction(metric) if model["profile"]=="candidate" else 1-.1*policy.direction(metric)
-        return {metric:goal*multiplier,"e2e":1 if metric!="e2e" else goal*multiplier,
-                "synthetic":True}
+        sample = {metric:goal*multiplier,"e2e":1 if metric!="e2e" else goal*multiplier,
+                  "synthetic":True}
+        if metric=="decode" and c["count"]==2048:
+            sample["windows"] = [dict(tps=sample[metric]) for _ in range(2)]
+        return sample
     def sample(c,index,repeat,stop=False):
         model = runner.models[index]
         key = lab.key_for(c,model,runner.manifest,repeat,stop)

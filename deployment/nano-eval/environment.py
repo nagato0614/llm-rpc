@@ -97,6 +97,13 @@ def binaries(cfg, root, key, identity, candidate):
     module = runpy.run_path(str(DEPLOY/"nano-profiles.py"))
     module["verify"].__globals__.update(ROOT=ROOT,BASE=ROOT/"fast-runtime/bin",OUT=ROOT/"profiles")
     try:
+        if key!="A" and not (ROOT/"profiles"/key).exists():
+            # Install only into the private evaluation directory.
+            module["verify"].__globals__["OUT"] = root/"profiles"
+            if not (root/"profiles"/key).exists():
+                module["install"](key)
+            module["verify"](key)
+            return root/"profiles"/key
         module["verify"](key)
     except SystemExit as error:
         raise ValueError(str(error)) from error
@@ -172,14 +179,14 @@ def prepare(cfg,root,stages,identity):
     work = any(c["mode"]=="work" for level in stages.values() for c in level)
     archive = Path(cfg["archive"]).expanduser()
     key = data.digest([cfg["sha256"],data.file_hash(archive/"prompt.u32le"),data.file_hash(archive/"prompt.json"),
-                       data.file_hash(HERE/"data.py"),lengths,kinds,work])
+                       data.file_hash(HERE/"data.py"),lengths,kinds,work,cfg["smoke"]])
     def build(path):
         if kinds==["archive"] and not work and not stages[3]:
             data.build(path,archive,None,cfg["sha256"],lengths,kinds,False)
             return
         def tokenize(control):
             data.build(path,archive,lambda s,b:client.fetch("/tokenize",dict(content=s,add_special=b,
-                       parse_special=False))["tokens"],cfg["sha256"],lengths,kinds,work)
+                       parse_special=False))["tokens"],cfg["sha256"],lengths,kinds,work,cfg["smoke"])
             fixed = data.archive(archive,20000)[0][17623:17623+max(cfg["quality_counts"])]
             data.write(path/"continuation.json",fixed)
             manifest = lab.load(path/"manifest.json")
@@ -193,7 +200,9 @@ def prepare(cfg,root,stages,identity):
         entry["capture"] = str(root/"capture"/data.digest([entry,key]))
         length = 256 if cfg["mode"]=="quick" else 8192
         entry["probe_env"]["NANO_PROBE_LENGTH"] = str(length)
-        if cfg["mode"]=="quick":
+        if cfg["smoke"]:
+            entry["probe_env"]["NANO_PROBE_SMOKE"] = "1"
+        if cfg["mode"]=="quick" and not cfg["smoke"]:
             import struct
             ids = data.archive(archive,length)[0]
             path = Path(entry["capture"])
@@ -210,10 +219,11 @@ def capture(model,root,archive):
     dest = Path(model["capture"])
     def build(path):
         path.mkdir()
-        ids = data.archive(archive,8192)[0]
+        length = int(model["probe_env"]["NANO_PROBE_LENGTH"])
+        ids = data.archive(archive,length)[0]
         raw = path/"ids"
         import struct
-        raw.write_bytes(struct.pack("<8193I",*ids,ids[-1]))
+        raw.write_bytes(struct.pack(f"<{length+1}I",*ids,ids[-1]))
         env = dict(os.environ,LD_LIBRARY_PATH=model["libraries"],**model["features"],**model["probe_env"])
         with (path/"capture.log").open("w") as log:
             command([model["micro"],"capture",model["model"],str(raw),str(path)],

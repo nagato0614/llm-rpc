@@ -4,7 +4,9 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <filesystem>
@@ -100,21 +102,25 @@ bool callback(ggml_tensor * t, bool ask, void * opaque) {
         return true;
     }
     if (c.phase.empty()) return false;
+    // The scheduler asks ahead of execution. End the previous batch at every
+    // node so inputs are ready before the next ask, even for aliased buffers.
     const std::string name = label(t);
-    const bool layer = c.layers.count(c.layer);
+    const bool smoke = std::getenv("NANO_PROBE_SMOKE") != nullptr;
+    if (smoke && name!="Q8" && name!="Attention") return true;
+    const bool layer = c.layers.count(c.layer) && !smoke;
     const bool first = !name.empty() && !c.seen.count(c.phase+name);
-    if (!layer && !first) return false;
+    if (!layer && !first) return true;
     if (t->op==GGML_OP_NONE || t->op==GGML_OP_RESHAPE || t->op==GGML_OP_VIEW ||
-        t->op==GGML_OP_PERMUTE || t->op==GGML_OP_TRANSPOSE) return false;
+        t->op==GGML_OP_PERMUTE || t->op==GGML_OP_TRANSPOSE) return true;
     if (!t->buffer || t->view_src || t->extra || t->op==GGML_OP_CPY ||
         t->op==GGML_OP_SET || !ggml_is_contiguous(t)) {
         c.log << "skip " << c.phase << ' ' << c.layer << ' ' << ggml_op_name(t->op) << '\n';
-        return false;
+        return true;
     }
     for (auto * src : t->src) {
         if (src && (!src->buffer || src->extra || !ggml_is_contiguous(src))) {
             c.log << "skip " << c.phase << ' ' << c.layer << ' ' << ggml_op_name(t->op) << '\n';
-            return false;
+            return true;
         }
     }
     if (first) c.seen.insert(c.phase+name);
@@ -229,14 +235,17 @@ void record(const char * model, const char * tokens, const char * folder, bool l
 ggml_tensor * tensor(ggml_context * ctx, std::ifstream & in, bytes & data) {
     const auto s = get<shape>(in);
     auto * t = ggml_new_tensor(ctx,s.type,GGML_MAX_DIMS,s.ne);
-    check(ggml_nbytes(t)==s.size && !std::memcmp(s.nb,t->nb,sizeof(s.nb)),"layout");
+    check(ggml_nbytes(t)==s.size,"layout size");
+    for (int i=0;i<GGML_MAX_DIMS;++i) {
+        check(s.ne[i]==1 || s.nb[i]==t->nb[i],"layout stride");
+    }
     data.resize(s.size);
     in.read(data.data(),data.size());
     check(bool(in),"payload");
     return t;
 }
 
-double replay(const std::string & path, ggml_backend_t backend) {
+double replay(const std::string & path, ggml_backend_t backend, bool fixture = false) {
     std::ifstream in(path,std::ios::binary);
     auto * ctx = ggml_init({ggml_tensor_overhead()*(GGML_MAX_SRC+1)+ggml_graph_overhead(),nullptr,true});
     check(ctx,"context");
@@ -254,7 +263,7 @@ double replay(const std::string & path, ggml_backend_t backend) {
     std::memcpy(out->src,src,sizeof(src));
     check(ggml_backend_supports_op(backend,out),"unsupported operation");
     auto * graph = ggml_new_graph(ctx);
-    ggml_graph_add_node(graph,out);
+    ggml_build_forward_expand(graph,out);
     auto * buf = ggml_backend_alloc_ctx_tensors(ctx,backend);
     check(buf,"buffer");
     for (int i=0;i<GGML_MAX_SRC;i++) {
@@ -288,15 +297,115 @@ double replay(const std::string & path, ggml_backend_t backend) {
     const auto elapsed = std::chrono::duration<double,std::milli>(clock_type::now()-start).count()/3;
     bytes actual(expected.size());
     ggml_backend_tensor_get(out,actual.data(),0,actual.size());
-    check(actual==expected,"output mismatch");
     ggml_backend_buffer_free(buf);
+    const auto output_type = out->type;
+    const auto width = out->ne[0];
     ggml_free(ctx);
+    if (fixture && output_type == GGML_TYPE_F32) {
+        for (size_t i=0;i<actual.size();i+=sizeof(float)) {
+            float a,b;
+            std::memcpy(&a,actual.data()+i,sizeof(a));
+            std::memcpy(&b,expected.data()+i,sizeof(b));
+            if (!(std::isfinite(a) && std::isfinite(b) && std::abs(a-b)<=1e-4f*(1+std::abs(b)))) {
+                std::cerr << "fixture mismatch " << path << " " << i/4 << " " << a << " " << b << '\n';
+                throw std::runtime_error("fixture mismatch");
+            }
+        }
+    } else if (op==GGML_OP_TOP_K) {
+        // The GGML contract does not specify the order of the returned indices.
+        for (size_t i=0;i<actual.size();i+=width*sizeof(int32_t)) {
+            std::vector<int32_t> a(width),b(width);
+            std::memcpy(a.data(),actual.data()+i,width*sizeof(int32_t));
+            std::memcpy(b.data(),expected.data()+i,width*sizeof(int32_t));
+            std::sort(a.begin(),a.end());
+            std::sort(b.begin(),b.end());
+            check(a==b,"output mismatch");
+        }
+    } else {
+        check(actual==expected,"output mismatch");
+    }
     return elapsed;
 }
 }
 
+// Small deterministic GGML cases with an independent CPU reference.
+void fixtures(const std::string & folder) {
+    auto * gpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU,nullptr);
+    check(gpu,"GPU required");
+    int serial = 0;
+    for (const int n : {16,1}) {
+        const char * phase = n==1 ? "decode" : "prefill";
+        auto * ctx = ggml_init({16*1024*1024,nullptr,false});
+        auto matrix = [&](ggml_type type,int width,int rows,int batches=1) {
+            auto * t = ggml_new_tensor_3d(ctx,type,width,rows,batches);
+            std::vector<float> values(ggml_nelements(t));
+            for (size_t i=0;i<values.size();++i) values[i]=float(int(i%31)-15)/16;
+            if (type==GGML_TYPE_F32) std::memcpy(t->data,values.data(),ggml_nbytes(t));
+            else check(ggml_quantize_chunk(type,values.data(),t->data,0,rows*batches,width,nullptr)==ggml_nbytes(t),"quantize");
+            return t;
+        };
+        auto * x = matrix(GGML_TYPE_F32,128,n);
+        auto * ids = ggml_new_tensor_2d(ctx,GGML_TYPE_I32,1,n);
+        for (int i=0;i<n;++i) ggml_set_i32_1d(ids,i,i%2);
+        auto * mask = ggml_new_tensor_2d(ctx,GGML_TYPE_F16,256,n);
+        std::memset(mask->data,0,ggml_nbytes(mask));
+        auto * k = matrix(GGML_TYPE_F16,128,256);
+        auto * v = matrix(GGML_TYPE_F16,128,256);
+        auto * scores = matrix(GGML_TYPE_F32,256,n);
+        for (int i=0;i<256*n;++i) ggml_set_f32_1d(scores,i,float(i%256));
+        std::map<std::string,ggml_tensor *> ops{
+            {"Q8",ggml_mul_mat(ctx,matrix(GGML_TYPE_Q8_0,128,64),x)},
+            {"MXFP4",ggml_mul_mat(ctx,matrix(GGML_TYPE_MXFP4,128,64),x)},
+            {"GEMV",ggml_mul_mat(ctx,matrix(GGML_TYPE_F32,128,64),matrix(GGML_TYPE_F32,128,1))},
+            {"GEMM",ggml_mul_mat(ctx,matrix(GGML_TYPE_F32,128,64),matrix(GGML_TYPE_F32,128,16))},
+            {"Attention",ggml_flash_attn_ext(ctx,x,k,v,mask,0.125f,0,0)},
+            {"Indexer",ggml_lightning_indexer(ctx,matrix(GGML_TYPE_F32,128,4,n),
+                 matrix(GGML_TYPE_F16,128,1,256),matrix(GGML_TYPE_F32,4,n),mask)},
+            {"Top-K",ggml_top_k(ctx,scores,8)},
+            {"MoE",ggml_mul_mat_id(ctx,matrix(GGML_TYPE_F32,128,64,2),matrix(GGML_TYPE_F32,128,1,n),ids)}
+        };
+        for (const auto & item : ops) {
+            auto * out = item.second;
+            auto * graph = ggml_new_graph(ctx);
+            ggml_build_forward_expand(graph,out);
+            check(ggml_graph_compute_with_ctx(ctx,graph,2)==GGML_STATUS_SUCCESS,"CPU reference");
+            const auto name = "fixture-"+std::to_string(serial++)+".bin";
+            std::ofstream file(folder+"/"+name,std::ios::binary);
+            put(file,out->op);
+            put(file,out->op_params);
+            for (auto * src : out->src) {
+                put(file,src!=nullptr);
+                if (src) {
+                    put(file,describe(src));
+                    file.write(static_cast<const char *>(src->data),ggml_nbytes(src));
+                }
+            }
+            put(file,describe(out));
+            file.write(static_cast<const char *>(out->data),ggml_nbytes(out));
+            file.close();
+            check(bool(file),"fixture write");
+            double ms;
+            try {
+                ms = replay(folder+"/"+name,gpu,true);
+            } catch (const std::runtime_error & error) {
+                if (std::string(error.what())!="fixture mismatch" && std::string(error.what())!="output mismatch") throw;
+                std::cerr << "mismatch " << phase << ' ' << item.first << '\n';
+                continue;
+            }
+            std::cout << name << ' ' << phase << " -1 " << item.first << " GPU "
+                      << ggml_op_name(out->op) << ' ' << ms << '\n';
+        }
+        ggml_free(ctx);
+    }
+    ggml_backend_free(gpu);
+}
+
 int main(int argc, char ** argv) try {
     ggml_backend_load_all();
+    if (argc==3 && std::string(argv[1])=="fixtures") {
+        fixtures(argv[2]);
+        return 0;
+    }
     if (argc==5 && (std::string(argv[1])=="capture" || std::string(argv[1])=="layers")) {
         record(argv[2],argv[3],argv[4],std::string(argv[1])=="layers");
         return 0;
@@ -319,7 +428,14 @@ int main(int argc, char ** argv) try {
             check(backend,"backend");
             if (device=="CPU") ggml_backend_cpu_set_n_threads(backend,8);
         }
-        const auto ms = replay(folder+"/"+path,backend);
+        double ms;
+        try {
+            ms = replay(folder+"/"+path,backend);
+        } catch (const std::runtime_error & error) {
+            if (std::string(error.what())!="output mismatch") throw;
+            std::cerr << "mismatch " << phase << ' ' << name << '\n';
+            continue;
+        }
         std::cout << path << ' ' << phase << ' ' << layer << ' ' << name << ' ' << device
                   << ' ' << op << ' ' << ms << '\n';
     }

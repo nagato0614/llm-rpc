@@ -1,4 +1,4 @@
-// Checkpoint only the private, fixed-share Nano cache. The banks are immutable
+// Checkpoint the private Nano cache. The banks are immutable
 // expert weights indexed by the slot table, so only changed slots need refilling.
 std::function<void()> checkpoint() {
     using namespace nano_l1;
@@ -34,6 +34,7 @@ std::function<void()> checkpoint() {
     return [this,saved=std::move(saved),experts=std::move(experts),carry=std::move(carry)] {
         using namespace nano_l1;
         size_t changed = 0;
+        size_t learned_bytes = 0;
         for (size_t i=0;i<groups.size();++i) {
             auto & g = groups[i];
             const auto & s = saved[i];
@@ -61,6 +62,13 @@ std::function<void()> checkpoint() {
                 }
                 ++changed;
             }
+            // The extended carry contains the per-layer controller after the carry vector.
+            if (g.dev.carry && g.dev.carry->ne[1]>1) {
+                const auto & raw = s.tensors.at(g.dev.carry);
+                const size_t offset = g.dev.carry->ne[0]*sizeof(int32_t);
+                require(raw.size()>offset,"missing controller state");
+                learned_bytes += raw.size()-offset;
+            }
             g.lru = s.lru;
             g.dev.host_newer = s.host_newer;
             g.dev.dev_newer = false;
@@ -75,5 +83,6 @@ std::function<void()> checkpoint() {
             layers[i].cpu_acc = carry[i];
         }
         std::printf("cache %zu %zu\n",groups.size(),changed);
+        std::printf("learning %zu %zu\n",groups.size(),learned_bytes);
     };
 }

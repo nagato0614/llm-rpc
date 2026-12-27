@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Nano evaluation runner. dry-run is the default; only --execute starts processes."""
 import argparse
+import shutil
 import fcntl
 import time
 import json
@@ -55,22 +56,35 @@ def native(config, mode, folder):
     with (folder/"backend.log").open("x") as log:
         result = subprocess.run([config["micro"],"replay",str(capture)],timeout=policy.SETTINGS["timeout"]["probe"],env=dict(os.environ,LD_LIBRARY_PATH=config["libraries"]),stdout=subprocess.PIPE,
                                 stderr=log,text=True,check=True)
+        output = result.stdout
+        if mode=="op" and policy.SETTINGS.get("smoke"):
+            fixture = subprocess.run([config["micro"],"fixtures",str(folder)],timeout=policy.SETTINGS["timeout"]["probe"],
+                    env=dict(os.environ,LD_LIBRARY_PATH=config["libraries"]),stdout=subprocess.PIPE,
+                    stderr=log,text=True,check=True)
+            output += fixture.stdout
     rows = []
-    for line in result.stdout.splitlines():
+    for line in output.splitlines():
         path,phase,layer,name,device,op,ms = line.split()
-        rows.append(dict(path=path,phase=phase,layer=int(layer),name=name,device=device,op=op,ms=float(ms)))
+        require(0<float(ms)<float("inf"),"invalid micro timing")
+        rows.append(dict(path=path,phase=phase,layer=int(layer),name=name,device=device,op=op,ms=float(ms),
+                         source="fixture" if path.startswith("fixture-") else "capture"))
     transfers = []
+    mismatches = []
     for line in (folder/"backend.log").read_text().splitlines():
+        if line.startswith("mismatch "):
+            mismatches.append(line)
         if line.startswith("transfer "):
             _,path,size,ms = line.split()
             transfers.append(dict(path=Path(path).name,bytes=int(size),ms=float(ms)))
+    if policy.SETTINGS.get("smoke"):
+        require(any(r["source"]=="capture" for r in rows) or mismatches,"missing real model operations")
     coverage = {(r["phase"],r["name"]) for r in rows}
     coverage.update((r["phase"],"transfer") for r in rows for t in transfers if t["path"]==r["path"])
     if mode=="layer":
         coverage = {(r["phase"],r["layer"]) for r in rows}
     expected = {(p,k) for p in ("prefill","decode") for k in (policy.OPS if mode=="op" else policy.LAYERS)}
     return dict(rows=rows,transfers=transfers,missing=sorted(expected-coverage),
-                isolated_nodes_only=True,passed=mode=="op" and not (expected-coverage))
+                mismatches=mismatches,isolated_nodes_only=True,passed=mode=="op" and not (expected-coverage) and not mismatches)
 
 def layer_result(text):
     rows,steps,cache = [],[],[]
@@ -85,6 +99,10 @@ def layer_result(text):
             rows.append(dict(phase=phase,layer=int(name),us=int(value)))
         elif kind=="cache":
             cache.append(dict(phase=phase,groups=int(name),restored_slots=int(value)))
+        elif kind=="learning":
+            require(cache and cache[-1]["phase"]==phase and int(name)==cache[-1]["groups"]
+                    and int(value)>=0 and "learning_bytes" not in cache[-1],"controller state")
+            cache[-1]["learning_bytes"] = int(value)
         elif kind=="tap":
             taps = steps[-1]["taps"]
             require(name not in taps and value in ("0","1"),"invalid layer tap")
@@ -124,7 +142,10 @@ def micro(config, case, folder):
             result = subprocess.run([runner,"layers",config["model"],str(Path(config["capture"])/"ids"),str(folder)],
                                     env=env,stdout=subprocess.PIPE,stderr=log,text=True,check=True,
                                     timeout=policy.SETTINGS["timeout"]["probe"])
-        return dict(layer_result(result.stdout),library_sha256=file_hash(library))
+        report = layer_result(result.stdout)
+        if config["features"] and "NANO_BALANCE_FIXED" not in config["features"]:
+            require(all(c.get("learning_bytes",0)>0 for c in report["cache"]),"missing learning state")
+        return dict(report,library_sha256=file_hash(library))
     if config.get("native_probe") and not (mode=='layer' and config.get('layer_adapter')):
         return native(config,mode,folder)
     if mode=="layer" and config.get("layer_adapter"):
@@ -148,6 +169,12 @@ def micro(config, case, folder):
         require(row["ms"]>0 and row["reference_sha256"]==row["output_sha256"]
                 and len(row["output_sha256"])==64,"micro mismatch")
     return dict(rows=rows,passed=True,wall_s=time.monotonic()-start)
+
+def restore_prefix(ids):
+    # A hybrid sequence needs a non-empty suffix to preserve the restored recurrent state.
+    require(len(ids)>34,"restore prefix length")
+    return ids[:-34]
+
 
 class Lab:
     def __init__(self, cfg):
@@ -189,7 +216,7 @@ class Lab:
         if mode in ("op","layer"):
             return micro(model,c,folder)
         def run(control):
-            if mode not in ("work","quality") and not model.get("diagnostic"):
+            if mode not in ("work","quality") and not model.get("diagnostic") and not getattr(self,"smoke_control",None):
                 control = None
             vocab = client.fetch("/v1/models")["data"][0]["meta"]["n_vocab"]
             require(vocab==model["vocab"],"vocab mismatch")
@@ -217,14 +244,16 @@ class Lab:
                 size,warm = policy.SETTINGS["warmup"]
                 client.complete(ids[:size],warm,control=control)
                 slots = Path(model["slots"])
+                prefix = restore_prefix(ids)
                 if policy.prepare_allowed(n):
-                    key = digest(dict(identity=model,prefix=client.token_hash(ids),format=1))
+                    key = digest(dict(identity=model,prefix=client.token_hash(prefix),format=1))
                     if not (slots/(key+".json")).exists():
-                        client.complete(ids,1,control=control)
-                        client.snapshot(slots,ids,model,True)
-                state = client.snapshot(slots,ids,model,False)
-                result = client.complete(ids,count,n,stop=stop,control=control)[0]
-                require(result["cached"]>=n-1,"restore ineffective")
+                        client.complete(prefix,1,control=control)
+                        client.snapshot(slots,prefix,model,True)
+                state = client.snapshot(slots,prefix,model,False)
+                result = client.complete(ids,count,len(prefix),stop=stop,control=control)[0]
+                require(result["cached"]==len(prefix),"restore ineffective")
+                result["restored_prefix"] = len(prefix)
                 return dict(result,**state)
             require(mode in ("warm","partial","edited"),"mode")
             client.complete(ids,1,control=control)
@@ -236,7 +265,15 @@ class Lab:
             result = client.complete(prompt,count,possible,control=control)[0]
             require(result["cached"]>0,"warm cache absent")
             return result
-        result = client.isolated(model,folder,run,hook=mode in ('work','quality') or model.get('diagnostic',False))
+        if getattr(self,"smoke_control",None):
+            # Smoke only: reuse the private server, clearing the slot between cases.
+            control = self.smoke_control
+            client.fetch("/slots/0?action=erase",{})
+            result = run(control)
+            result["shared_server"] = True
+            shutil.copyfile(control.parent/"telemetry.jsonl",folder/"telemetry.jsonl")
+        else:
+            result = client.isolated(model,folder,run,hook=mode in ('work','quality') or model.get('diagnostic',False))
         result["telemetry_sha256"] = file_hash(folder/"telemetry.jsonl")
         result["telemetry"] = client.summarize_telemetry(folder/"telemetry.jsonl")
         return result
@@ -244,7 +281,10 @@ class Lab:
     def sample(self,c,index,repeat,stop=False):
         model = self.models[index]
         key = key_for(c,model,self.manifest,repeat,stop)
-        result,path = cached(self.root,key,lambda folder:self.execute(model,c,folder,stop))
+        root = self.root
+        if getattr(self,"smoke_control",None) and not (root/key).exists():
+            root = self.smoke_control.parent
+        result,path = cached(root,key,lambda folder:self.execute(model,c,folder,stop))
         if c["mode"] not in ("op","layer"):
             telemetry = path/"telemetry.jsonl"
             require(telemetry.stat().st_size>0,"missing telemetry")
@@ -270,7 +310,7 @@ class Lab:
 
     def prepare(self,index,n):
         model = self.models[index]
-        ids = self.read(f"archive-{n}")["prompt"]
+        ids = restore_prefix(self.read(f"archive-{n}")["prompt"])
         folder = Path(tempfile.mkdtemp(dir=self.root))
         def save(control):
             client.complete(ids,1,control=control)
@@ -313,7 +353,7 @@ class Lab:
         decision = policy.decision(c,samples[1])
         row = dict(case=c,artifacts=raw,wall_s=wall,details=details,**decision)
         if c["mode"]=="restore":
-            row["budget_s"] = policy.BUDGET[c["n"]] if c["count"]<2048 else None
+            row["budget_s"] = policy.BUDGET.get(c["n"]) if c["count"]<2048 else None
             row["budget_met"] = max(wall[1])<=row["budget_s"] if row["budget_s"] else None
         if len(samples[0])==len(samples[1])==policy.SETTINGS["repeats"]:
             row.update(policy.compare(metric,*samples))

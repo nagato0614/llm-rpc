@@ -35,10 +35,12 @@ def merge(base,changes):
 
 def options(argv):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test",action="store_true",help="offline regression suite")
     parser.add_argument("--mode",choices=MODES)
     parser.add_argument("--through",choices=("L1","L2","L3"),help="quick only: stop after the specified stage")
     parser.add_argument("--target",choices=TARGETS)
     parser.add_argument("--profile",choices=PROFILES)
+    parser.add_argument("--candidates",nargs="+",choices=("B","C","D"),help="evaluate profiles independently in order")
     parser.add_argument("--config",type=Path)
     parser.add_argument("--change",choices=policy.CHANGE)
     parser.add_argument("--resume",action="store_true")
@@ -48,6 +50,11 @@ def options(argv):
     parser.add_argument("--mock",action="store_true",help="synthetic fixtures and local HTTP server")
     parser.add_argument("--foreground",action="store_true",help="run in this terminal")
     args = parser.parse_args(argv)
+    if args.candidates:
+        data.require(args.mode=="candidate" and not args.profile and not args.resume and not args.status
+                     and len(set(args.candidates))==len(args.candidates),"use --mode candidate with distinct profiles")
+    if args.self_test:
+        parser.error("--self-test must be used alone")
     if args.resume and not any(getattr(args,k) for k in ("mode","profile","target","change","through")):
         base = json.loads(json.dumps(policy.DEFAULT))
         if args.config:
@@ -67,6 +74,7 @@ def options(argv):
         if getattr(args,field):
             cfg[field] = getattr(args,field)
     data.require(cfg["mode"] in MODES and cfg["target"] in TARGETS and cfg["profile"] in PROFILES,"settings")
+    data.require(type(cfg["smoke"])==bool and (not cfg["smoke"] or cfg["mode"]=="quick"),"smoke requires quick")
     data.require(cfg["change"] in policy.CHANGE,"change")
     if cfg["through"] is not None:
         data.require(cfg["mode"]=="quick" and cfg["through"] in ("L1","L2","L3"),"through requires quick mode")
@@ -76,8 +84,11 @@ def options(argv):
     data.require(cfg["lengths"]==list(data.LENGTHS),"invalid lengths")
     data.require(all(n+k<=534528 for n,k in zip(cfg["lengths"],cfg["short_counts"])),"context")
     data.require(all(math.isfinite(x) and x>=0 for x in cfg["quality"].values()),"quality limits")
+    data.require(type(cfg["retry"])==type(cfg["port"])==int,"integer retry and port")
     data.require(0<=cfg["retry"]<=3 and 1024<=cfg["port"]<=65535,"retry or port")
     data.require(all(v>0 and math.isfinite(v) for v in cfg["timeout"].values()),"timeouts")
+    data.require(all(math.isfinite(v) and v>0 for v in cfg["goals"].values() if not isinstance(v,list)),"goals")
+    data.require(math.isfinite(cfg["cutoff"]["slow_tps"]) and cfg["cutoff"]["slow_tps"]>0,"slow threshold")
     data.require(cfg["cutoff"]["windows"]>=1 and cfg["cutoff"]["window"]>=1,"windows")
     data.require(cfg["cutoff"]["noise_factor"]>=0 and cfg["cutoff"]["calibration_error"]>=0,"noise")
     data.require(len(cfg["lengths"])==len(cfg["quality_counts"])==len(cfg["short_counts"]),"length settings")
@@ -87,7 +98,7 @@ def options(argv):
         data.require(name not in environment.PROFILE["config"] and set(spec)=={"cache","ubatch","base"}
                      and spec["base"] in "ABCD" and spec["cache"]>0 and spec["ubatch"]>0,"profile override")
     data.require(cfg["reference"]=="A" and cfg["selected"] in (environment.PROFILE["config"].keys() | cfg["profile_overrides"].keys()),"profile")
-    data.require(cfg["mode"]!="candidate" or cfg["selected"]!="A" or cfg["build"] or args.mock or args.status or args.dry_run or args.explain,
+    data.require(cfg["mode"]!="candidate" or cfg["selected"]!="A" or cfg["build"] or args.mock or args.status or args.dry_run or args.explain or args.candidates,
                  "candidate requires a distinct profile or build")
     cfg["mock"] = args.mock
     if args.mock:
@@ -184,6 +195,7 @@ class Session:
         if level<2:
             results = [self.lab.sample(c,i,0)[0] for i in (0,1)]
             return dict(passed=all(r["passed"] for r in results),details=results,
+                        mismatches=[item for r in results for item in r.get("mismatches",[])],
                         missing=[item for r in results for item in r.get("missing",[])])
         if level==3:
             return self.lab.quality(c)
@@ -194,6 +206,32 @@ class Session:
             return dict(stopped=str(error),windows=error.windows,passed=False)
 
     def pipeline(self):
+        if self.cfg["smoke"] and self.stages[2] and not self.cfg["mock"] and self.lab.models[0]==self.lab.models[1]:
+            # Only the small diagnostic run shares a server. No formal samples use this path.
+            for row in self.rows[:2]:
+                row["status"] = "RUNNING"
+                self.checkpoint(row["case"])
+                started = time.monotonic()
+                result = self.measure(row)
+                row.update(result=result,duration_s=time.monotonic()-started,
+                           status="PASSED" if result["passed"] else "FAILED" if result.get("mismatches") else "INCONCLUSIVE",
+                           reason=None if result["passed"] else "micro mismatch or missing coverage")
+                self.checkpoint()
+            def run(control):
+                self.lab.smoke_control = control
+                try:
+                    return dict(code=self.run_rows(stop_before_quality=True))
+                finally:
+                    self.lab.smoke_control = None
+            with tempfile.TemporaryDirectory(dir=self.lab.root) as tmp:
+                folder = Path(tmp)
+                client.isolated(self.lab.models[0],folder,run)
+                for path in folder.glob("*/result.json"):
+                    path.parent.rename(self.lab.root/path.parent.name)
+                return self.run_rows()
+        return self.run_rows()
+
+    def run_rows(self,stop_before_quality=False):
         cfg = self.cfg
         candidate = cfg["mode"]=="candidate"
         cutoff = cfg["cutoff"]
@@ -207,6 +245,12 @@ class Session:
         self.state["calibration_source"] = "configuration" if calibration else "missing"
         for row in self.rows:
             c,level = row["case"],row["level"]
+            if stop_before_quality and level>=3:
+                return "PENDING"
+            if row["status"]!="PENDING":
+                if level<2:
+                    micro = micro and row["status"]=="PASSED"
+                continue
             metric = c["metric"]
             reason = None
             if level==3 and candidate and metric is None and c["n"]==500000 and not eligible and cfg["target"]!="quality":
@@ -231,14 +275,14 @@ class Session:
             row["status"] = "RUNNING"
             self.checkpoint(c)
             started = time.monotonic()
-            if level==0 and cfg["mode"]=="quick" and not cfg["mock"]:
+            if level==0 and cfg["mode"]=="quick" and not cfg["smoke"] and not cfg["mock"]:
                 result = dict(passed=False,missing=["quick mode excludes model capture"])
             elif c["mode"]=="restore" and not cfg["mock"] and not policy.prepare_allowed(c["n"]) and not self.snapshot_available(c):
                 result = dict(passed=False,missing=["compatible KV"])
             else:
                 result = self.measure(row)
             row.update(result=result,duration_s=time.monotonic()-started,status="PASSED")
-            if result.get("missing") or result.get("inconclusive"):
+            if (result.get("missing") or result.get("inconclusive")) and not result.get("mismatches"):
                 row.update(status="INCONCLUSIVE",reason="missing evidence or unstable reference")
                 if level<2:
                     micro = False
@@ -267,10 +311,15 @@ class Session:
                     evidence.append(result)
                     if candidate and result.get("regression") and cutoff["regression"] and (cfg["change"]!="long" or c["n"]>=100000):
                         stopped[metric] = "regression beyond noise"
-                    elif candidate and not result.get("improved") and cutoff["noise"] and cfg["change"]!="long" and c["n"]>=8192 and metric!="decode":
+                    elif candidate and not result.get("improved") and cutoff["noise"] and cfg["change"]!="long" and c["n"]>=8192 and (metric!="decode" or c["n"]==500000):
                         stopped[metric] = "within measurement noise"
                     if metric in stopped:
                         row.update(status="CUTOFF",reason=stopped[metric])
+                    if candidate:
+                        measured = policy.measured_calibration(evidence)
+                        if measured:
+                            calibration.update(measured)
+                            self.state["calibration_source"] = "L2 samples and configuration" if cfg["calibration"] else "L2 samples"
                     eligible = set(policy.promote(evidence,calibration))
             self.checkpoint()
         self.state.update(eligible=sorted(eligible),quality_passed=quality if self.stages[3] else None,micro_complete=micro,
@@ -295,7 +344,7 @@ class Session:
         return "PASSED"
 
     def snapshot_available(self,c):
-        ids = self.lab.read(f"archive-{c['n']}")["prompt"]
+        ids = lab.restore_prefix(self.lab.read(f"archive-{c['n']}")["prompt"])
         for m in self.lab.models:
             key = data.digest(dict(identity=m,prefix=data.token_hash(ids),format=1))
             if not (Path(m["slots"])/(key+".json")).is_file():
@@ -418,10 +467,30 @@ def explain(cfg, stages):
             print(f"  L{level} {name} {labels[case['mode']]} {detail}")
     print(f"性能比較は各{cfg['repeats']}回の中央値。出力は JSON・CSV・Markdown。")
 
+def batch(argv,profiles):
+    start = argv.index("--candidates")
+    flags = argv[:start]+argv[start+len(profiles)+1:]
+    outcomes = {}
+    for profile in profiles:
+        code = main(flags+["--profile",profile])
+        outcomes[profile] = code
+        if code not in (0,10,11,12,22):
+            break
+    print(json.dumps(dict(candidates=outcomes)))
+    return next((code for code in reversed(outcomes.values()) if code),0)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv==["--self-test"]:
+        import selftest
+        return selftest.run()
     args,cfg = options(argv)
     root = Path(cfg["root"]).expanduser().resolve()
+    if args.candidates:
+        data.require(not cfg["candidate"] and not cfg["build"],"batch requires profile candidates")
+        if args.mock or args.foreground or args.dry_run or args.explain:
+            return batch(argv,args.candidates)
     if args.explain:
         explain(cfg,policy.stages(cfg))
         return 0
@@ -451,6 +520,9 @@ def main(argv=None):
         lock.close()
         return EXIT["BUSY"]
     identity = environment.source()
+    if args.resume and not (root/"status.json").exists():
+        lock.close()
+        raise ValueError("no evaluation to resume")
     if args.resume and (root/"status.json").exists():
         previous = lab.load(root/"status.json")
         if previous["identity"]!=data.digest([cfg,identity]):
@@ -465,11 +537,13 @@ def main(argv=None):
             import simulation
             runner = simulation.prepare(session)
         else:
+            session.checkpoint(dict(phase="preflight, build and inputs"))
             hw,config = environment.prepare(cfg,root,stages,identity)
             session.state["hardware"] = hw
             config["verified_model"] = True
             for key in ("baseline","candidate"):
-                if cfg["mode"]!="quick":
+                if cfg["mode"]!="quick" or cfg["smoke"]:
+                    session.checkpoint(dict(phase="capture",side=key))
                     environment.capture(config[key],root,Path(cfg["archive"]).expanduser())
             session.state["models"] = {key:config[key] for key in ("baseline","candidate")}
             runner = lab.Lab(config)
@@ -489,6 +563,6 @@ def main(argv=None):
 if __name__=="__main__":
     try:
         sys.exit(main())
-    except (ValueError,OSError,subprocess.SubprocessError) as error:
+    except (ValueError,TypeError,KeyError,OSError,subprocess.SubprocessError) as error:
         print(error,file=sys.stderr)
         sys.exit(EXIT["INVALID"])

@@ -122,8 +122,8 @@ def response_sizes():
         sizes[i]+=1
     return sizes
 
-def workload(tokenize):
-    sizes = response_sizes()
+def workload(tokenize,smoke=False):
+    sizes = [64,64] if smoke else response_sizes()
     history = tokenize(SYSTEM+"\n"+encode(TOOLS).decode()+"\n",True)
     root = history[:]
     turns = []
@@ -139,7 +139,7 @@ def workload(tokenize):
         result = f"test {i}: "+("FAIL seed mismatch" if i%4==0 else "OK")
         history.extend(tokenize(f"\nuser: replay {i}\nassistant: {encode(call).decode()}\ntool: {result}\nassistant:",False))
         # Synthetic source and tool observations extend the evolving history.
-        target = min(119317,3871+1800*i)
+        target = (256+256*i) if smoke else min(119317,3871+1800*i)
         if change=="compress":
             target = len(history)+4096
         while len(history)<target:
@@ -159,7 +159,7 @@ def workload(tokenize):
     return turns
 
 def prefix(turns, limit):
-    require(limit in (1000,4000,16000,100000),"workload size")
+    require(limit in (128,1000,4000,16000,100000),"workload size")
     for turn in turns:
         if not limit:
             break
@@ -172,7 +172,7 @@ def write(path, obj):
     with path.open("xb") as stream:
         stream.write(encode(obj))
 
-def build(out, source, tokenize, identity, lengths=LENGTHS, kinds=None, work=True):
+def build(out, source, tokenize, identity, lengths=LENGTHS, kinds=None, work=True, smoke=False):
     out.mkdir(mode=0o700)
     answers = {}
     manifest = {}
@@ -188,9 +188,9 @@ def build(out, source, tokenize, identity, lengths=LENGTHS, kinds=None, work=Tru
             manifest[name] = digest(case)
             write(out/(name+".json"),case)
     if work:
-        turns = workload(tokenize)
+        turns = workload(tokenize,smoke)
         manifest["work"] = digest(turns)
-        require(sum(len(t["fixed"]) for t in turns)==100000,"workload length")
+        require(sum(len(t["fixed"]) for t in turns)==(128 if smoke else 100000),"workload length")
         write(out/"work.json",turns)
     write(out/"answers.json",answers)
     write(out/"manifest.json",dict(seed=SEED,system=SYSTEM,tools=TOOLS,sampling=SAMPLING,

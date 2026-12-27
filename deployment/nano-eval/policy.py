@@ -78,7 +78,7 @@ def direction(metric):
 
 def decision(case, values):
     key,target = case["metric"],case["target"]
-    require(values and all(math.isfinite(x) and x>0 for x in values),"invalid samples")
+    require(values and all(type(x) in (float,int) and math.isfinite(x) and x>0 for x in values),"invalid samples")
     repeats = SETTINGS["repeats"]
     median = stats.median(values)
     gap = direction(key)*(target-median) if target is not None else None
@@ -88,7 +88,7 @@ def decision(case, values):
                 impossible=failures>repeats//2,spread=max(values)-min(values),samples=values)
 
 def compare(key,a,b):
-    require(len(a)==len(b)>=SETTINGS["repeats"] and min(a+b)>0,"paired samples")
+    require(len(a)==len(b)>=SETTINGS["repeats"] and all(math.isfinite(x) and x>0 for x in a+b),"paired samples")
     ref,trial = map(stats.median,(a,b))
     # Conservative observed noise envelope, not a confidence interval.
     noise = max(max(v)-min(v) for v in (a,b))*SETTINGS["cutoff"]["noise_factor"]
@@ -97,13 +97,40 @@ def compare(key,a,b):
                 improved=gain>noise,regression=gain < -noise)
 
 def reliability(pairs):
-    require(len(pairs)>=2 and all(a>0 and b>0 for a,b in pairs),"calibration")
+    require(len(pairs)>=2 and all(math.isfinite(a) and math.isfinite(b) and a>0 and b>0 for a,b in pairs),"calibration")
     tolerance = SETTINGS["cutoff"]["calibration_error"]
     errors = [abs(a/b-1) for a,b in pairs]
     flips = sum((a-c)*(b-d)<0 for i,(a,b) in enumerate(pairs) for c,d in pairs[:i] if abs(b-d)>tolerance*d)
     a,b = zip(*pairs)
     correlation = stats.correlation(a,b) if len(set(a))>1 and len(set(b))>1 else None
     return dict(error=max(errors),reversals=flips,correlation=correlation,passed=max(errors)<=tolerance and not flips)
+
+def measured_calibration(rows):
+    """Compare independent short and longer requests at the same context and cache state."""
+    pairs = {}
+    for row in rows:
+        c = row["case"]
+        metric = c["metric"]
+        if metric not in ("prefill","ttft","decode") or not row.get("details"):
+            continue
+        for side,attempts in enumerate(row["details"]):
+            if len(attempts)!=SETTINGS["repeats"]:
+                continue
+            values = [a[metric] for a in attempts]
+            if metric=="decode":
+                if c["count"]!=2048 or not all(len(a.get("windows",[]))>=2 for a in attempts):
+                    continue
+                short = stats.median(a["windows"][0]["tps"] for a in attempts)
+                pairs.setdefault(metric,[]).append((short,stats.median(values)))
+            elif c["mode"]=="cold" and c["count"]==1:
+                longer = next((r for r in rows if r["case"]["n"]==c["n"] and r["case"]["mode"]=="cold"
+                               and r["case"]["count"]>1 and r.get("details")),None)
+                if longer and len(longer["details"][side])==SETTINGS["repeats"] and all(
+                        a.get(metric) for a in longer["details"][side]):
+                    normal = stats.median(a[metric] for a in longer["details"][side])
+                    pairs.setdefault(metric,[]).append((stats.median(values),normal))
+    return {k:dict(reliability(v),pairs=v) for k,v in pairs.items() if len(v)>=2}
+
 
 def promote(rows, calibration):
     eligible = []
@@ -114,7 +141,7 @@ def promote(rows, calibration):
         if any(r["regression"] for r in group):
             continue
         if metric=="decode":
-            if any(r["case"]["n"]==500000 and r["case"]["count"]==2048 and r["passed"] for r in group):
+            if any(r["case"]["n"]==500000 and r["case"]["count"]==2048 and r["passed"] and r.get("improved") for r in group):
                 eligible.append(metric)
         elif any(r["improved"] for r in group):
             eligible.append(metric)
@@ -126,7 +153,7 @@ def quality_pass(rows):
     kl = [r["kl"] for r in rows]
     nll = stats.mean(r["nll_trial"]-r["nll_ref"] for r in rows)
     top = stats.mean(r["top1"] for r in rows)
-    require(all(math.isfinite(x) for x in kl+[nll,top]),"nonfinite quality")
+    require(all(x>=0 for x in kl) and all(0<=r["top1"]<=1 for r in rows) and all(math.isfinite(x) for x in kl+[nll,top]),"nonfinite quality")
     mean,p99 = stats.mean(kl),percentile(kl,.99)
     q = SETTINGS["quality"]
     return dict(kl=mean,p99=p99,top1=top,nll=nll,
@@ -175,7 +202,9 @@ def stages(cfg):
         metrics = list(CHANGE[change])
     quick = mode=="quick"
     lengths = cfg["lengths"]
-    if quick:
+    if cfg.get("smoke"):
+        lengths = [256,1024]
+    elif quick:
         lengths = lengths[:1]
     elif mode=="baseline":
         lengths = lengths[:-1]
@@ -183,29 +212,35 @@ def stages(cfg):
         lengths = [n for n in lengths if n>=100000]
     result = {0:plan(0,metrics),1:plan(1,metrics),2:[],3:[],4:[]}
     for n in lengths:
-        i = cfg["lengths"].index(n)
+        i = cfg["lengths"].index(n) if n!=1024 else 1
         for metric in metrics:
             if metric=="work":
                 continue
-            count = cfg["short_counts"][i]
+            count = (64 if n==256 else 128) if cfg.get("smoke") else cfg["short_counts"][i]
             if metric=="decode":
                 method = "cold" if n==256 or quick else "restore"
+                if cfg.get("smoke") and n==1024:
+                    result[2].append(case("restore",n,count,metric="decode"))
                 if n==500000:
                     count = 2048
                 result[2].append(case(method,n,count,metric=metric,
                                       target=cfg["goals"]["decode"] if n==500000 else None))
             elif metric=="prefill":
                 result[2].append(case("cold",n,1,metric=metric))
+                if mode=="candidate" and "e2e" not in metrics and metric not in cfg["calibration"]:
+                    result[2].append(case("cold",n,64,metric=metric))
             elif metric=="ttft":
                 result[2].append(case("cold",n,1,metric=metric))
                 result[2].append(case("warm",n,1,34,metric))
+                if mode=="candidate" and "e2e" not in metrics and metric not in cfg["calibration"]:
+                    result[2].append(case("cold",n,64,metric=metric))
             else:
-                result[2].append(case("cold",n,512,metric=metric))
-        result[3].append(case("quality",n,cfg["quality_counts"][i]))
+                result[2].append(case("cold",n,count if cfg.get("smoke") else 512,metric=metric))
+        result[3].append(case("quality",n,32 if cfg.get("smoke") else cfg["quality_counts"][i]))
     if "work" in metrics:
-        for count in cfg["work_counts"][:1 if quick else -1]:
+        for count in ([128] if cfg.get("smoke") else cfg["work_counts"][:1 if quick else -1]):
             result[2].append(case("work",0,count,metric="work"))
-    for kind in ("search","agent","code","jp","game"):
+    for kind in (() if cfg.get("smoke") else ("search","agent","code","jp","game")):
         result[3].append(case("function",256 if quick else 8192,512,kind=kind))
     if cfg["tool_check"]:
         result[3].append(case("tool",0,128))
