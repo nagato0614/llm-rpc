@@ -154,6 +154,22 @@ def aggregate(session, timings):
                 source=session["sha256"],commands=session["commands"])
 
 
+def window(record,start,end):
+    data.require(record["start"]<=start<end<=record["end"],"outside session")
+    rows = [r for r in record["requests"] if start<=r["end"]<=end]
+    data.require(rows,"empty period")
+    commands = [c for c in record["commands"] if start<=c["start"] and c["end"]<=end]
+    previous = start
+    duration = 0
+    for command in sorted(commands,key=lambda c:c["start"]):
+        duration += max(0,command["end"]-max(previous,command["start"]))
+        previous = max(previous,command["end"])
+    source = dict(id=record["id"],sha256=record["source"],start=start,end=end,
+                  rows=rows,commands=commands,tool_s=duration)
+    timings = [{k:r[k] for k in ("task","end","prefill","decode","prefill_tokens","decode_tokens")} for r in rows]
+    return aggregate(source,timings)
+
+
 if __name__=="__main__":
     path = find(sys.argv[1] if len(sys.argv)>1 else None)
     print(json.dumps(extract(path),allow_nan=False))

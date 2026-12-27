@@ -10,7 +10,11 @@ if [[ ! -f "$here/nano-eval/evaluate.py" ]]; then
 fi
 local_run=no
 export_history=no
+session_id=""
+previous=""
 for arg in "$@"; do
+    if [[ $previous == --analyze-session && $arg != -* ]]; then session_id=$arg; fi
+    previous=$arg
     case "$arg" in --full|--resume|--analyze-session|--replay) export_history=yes ;; esac
     case "$arg" in --self-test|--explain|--dry-run|--help|-h) local_run=yes ;; esac
 done
@@ -23,7 +27,7 @@ if [[ $(uname -s) == Darwin && $local_run == no ]]; then
     if [[ $export_history == yes ]]; then
         session=$(mktemp)
         trap 'rm -f "$session"' EXIT
-        if (cd "$here/nano-eval" && python3 -c 'import full,json;print(json.dumps(full.export_session()))') > "$session"; then
+        if (cd "$here/nano-eval" && python3 -c 'import full,json,sys;print(json.dumps(full.export_session(sys.argv[1] or None)))' "$session_id") > "$session"; then
             remote+=" --receive-history"
             exec < "$session"
         fi

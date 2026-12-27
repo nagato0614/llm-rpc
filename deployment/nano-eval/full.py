@@ -1,6 +1,7 @@
 """Exhaustive evaluation. Failures are recorded per stage and never used as stop gates."""
 import argparse
 import csv
+import html
 import fcntl
 import json
 import os
@@ -81,6 +82,11 @@ class Run:
         temp = self.root/"report.tmp"
         temp.write_text(text)
         temp.replace(path)
+        html_tmp = self.root/"report-html.tmp"
+        html_tmp.write_text('<!doctype html><html lang="ja"><meta charset="utf-8"><title>Nano評価</title>'
+                            '<style>body{max-width:80ch;margin:auto;font:16px/1.65 system-ui}pre{white-space:pre-wrap}</style>'
+                            '<pre>'+html.escape(text)+'</pre></html>')
+        html_tmp.replace(self.root/"report.html")
         evaluate.replace(ROOT/"latest.json",dict(run=self.id,path=str(self.root)))
         with (self.root/"stages.tmp").open("w") as stream:
             writer = csv.writer(stream)
@@ -145,11 +151,22 @@ class Run:
 
     def history(self,row):
         record = history_run(ROOT)
+        if self.args.analyze_session not in (None,"auto"):
+            data.require(record["id"]==self.args.analyze_session,"session mismatch")
+        if self.args.since or self.args.until:
+            start = history.timestamp(self.args.since) if self.args.since else record["start"]
+            end = history.timestamp(self.args.until) if self.args.until else record["end"]
+            record = history.window(record,start,end)
         self.summary["history"] = record["summary"]
         self.summary["history_id"] = record["id"]
         self.summary["history_start"] = record["start"]
         self.summary["history_end"] = record["end"]
         evaluate.replace(self.root/"history.json",record)
+        with (self.root/"requests.tmp").open("w") as stream:
+            writer = csv.DictWriter(stream,fieldnames=record["requests"][0].keys())
+            writer.writeheader()
+            writer.writerows(record["requests"])
+        (self.root/"requests.tmp").replace(self.root/"requests.csv")
         return 0
 
     def isolation(self,row):
@@ -239,6 +256,8 @@ def main(argv):
     parser.add_argument("--dry-run",action="store_true")
     parser.add_argument("--analyze-session",nargs="?",const="auto")
     parser.add_argument("--monitor",action="store_true")
+    parser.add_argument("--since")
+    parser.add_argument("--until")
     parser.add_argument("--replay",action="store_true")
     parser.add_argument("--agent-bench",choices=["lighthouse"])
     parser.add_argument("--verify-isolation",action="store_true")
@@ -250,7 +269,14 @@ def main(argv):
     if args.resume:
         args.full = True
     if args.monitor:
-        print((Path(lab.load(ROOT/"latest.json")["path"])/"CHAT_REPORT.md").read_text())
+        folder = Path(lab.load(ROOT/"latest.json")["path"])
+        print((folder/"CHAT_REPORT.md").read_text())
+        summary = lab.load(folder/"summary.json")
+        status = Path(lab.load(folder/"config.json")["root"])/"prefill100/status.json"
+        if status.is_file():
+            state = lab.load(status)
+            if state["settings"].get("run_id")==summary["id"]:
+                print(json.dumps({k:state.get(k) for k in ("current","completed","remaining","elapsed_s")},ensure_ascii=False))
         return 0
     if args.compare:
         for run in args.compare:

@@ -67,7 +67,10 @@ class FullEvaluation(unittest.TestCase):
         source = dict(id="test",sha256="hash",start=0,end=10,commands=[],tool_s=0,
                       rows=[dict(index=0,end=4,input=10,cached=0,generated=2,reasoning=0,unknown=2,phase="test")])
         timing = [dict(task="0",end=4,decode_tokens=2,prefill_tokens=10,prefill=1,decode=1)]
-        self.assertEqual(history.aggregate(source,timing)["summary"]["decode_tps"],2)
+        record = history.aggregate(source,timing)
+        self.assertEqual(record["summary"]["decode_tps"],2)
+        self.assertEqual(history.window(record,1,5)["summary"]["generated"],2)
+        self.assertRaises(ValueError,history.window,record,5,9)
         for field,value in (("end",10),("decode_tokens",3),("prefill_tokens",11),("decode",0)):
             invalid = copy.deepcopy(timing)
             invalid[0][field] = value
