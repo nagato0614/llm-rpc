@@ -72,25 +72,59 @@ def native(config, mode, folder):
     return dict(rows=rows,transfers=transfers,missing=sorted(expected-coverage),
                 isolated_nodes_only=True,passed=mode=="op" and not (expected-coverage))
 
+def layer_result(text):
+    rows,steps,cache = [],[],[]
+    phase = None
+    for line in text.splitlines():
+        kind,name,value = line.split()
+        if kind=="phase":
+            require(int(value)>0,"empty KV state")
+            phase = name
+            steps.append(dict(phase=phase,state_bytes=int(value),taps={}))
+        elif kind=="layer":
+            rows.append(dict(phase=phase,layer=int(name),us=int(value)))
+        elif kind=="cache":
+            cache.append(dict(phase=phase,groups=int(name),restored_slots=int(value)))
+        elif kind=="tap":
+            taps = steps[-1]["taps"]
+            require(name not in taps and value in ("0","1"),"invalid layer tap")
+            taps[name] = value=="1"
+        else:
+            raise ValueError("unexpected layer output")
+    require([s["phase"] for s in steps]==["prefill","decode"],"layer phases")
+    require([c["phase"] for c in cache]==["prefill","decode"] and all(c["groups"]>0 for c in cache),"missing MoE restoration")
+    expected = {(p,n) for p in ("prefill","decode") for n in policy.LAYERS}
+    require(len(rows)==len(expected) and {(r["phase"],r["layer"]) for r in rows}==expected,"layer coverage")
+    missing = []
+    for step in steps:
+        if "sequence" not in step["taps"]:
+            missing.append(step["phase"]+"/sequence")
+        for n in policy.LAYERS:
+            for name in ("l_out","ffn_moe_topk","ffn_moe_slots"):
+                tap = f"{name}-{n}"
+                if tap not in step["taps"]:
+                    missing.append(step["phase"]+"/"+tap)
+    mismatches = [s["phase"]+"/"+k for s in steps for k,v in s["taps"].items() if not v]
+    return dict(rows=rows,steps=steps,cache=cache,passed=not missing and not mismatches,
+                missing=missing,mismatches=mismatches)
+
 def micro(config, case, folder):
     mode = case["mode"]
     runner = config["micro"]
     if mode=="layer" and config.get("native_probe") and not config.get("layer_adapter"):
-        env = dict(os.environ,LD_LIBRARY_PATH=config["libraries"],**config.get("features",{}),**config.get("probe_env",{}))
+        if not config.get("layer_library"):
+            return dict(passed=False,missing=["matching diagnostic library"])
+        library = Path(config["layer_library"])
+        require(file_hash(Path(config["capture"])/"ids")==config["layer_ids_sha256"],"changed layer IDs")
+        require(file_hash(library)==config["artifacts"][str(library)],"layer binary changed")
+        env = dict(os.environ,LD_LIBRARY_PATH=str(library.parent)+":"+config["libraries"],
+                   NANO_LAYER_LIBRARY=str(library),
+                   **config.get("features",{}),**config.get("probe_env",{}))
         with (folder/"backend.log").open("x") as log:
             result = subprocess.run([runner,"layers",config["model"],str(Path(config["capture"])/"ids"),str(folder)],
                                     env=env,stdout=subprocess.PIPE,stderr=log,text=True,check=True,
                                     timeout=policy.SETTINGS["timeout"]["probe"])
-        rows,steps = [],[]
-        for line in result.stdout.splitlines():
-            kind,phase,name,value = line.split()
-            if kind=="step":
-                steps.append(dict(phase=phase,wall_ms=float(name),state_bytes=int(value)))
-            elif kind=="tap":
-                rows.append(dict(phase=phase,name=name,matched=value=="1"))
-        require(len(steps)==2 and rows,"layer replay missing")
-        return dict(rows=rows,steps=steps,passed=False,missing=["independent layer execution","MoE cache state"],
-                    mismatches=sum(not row["matched"] for row in rows))
+        return dict(layer_result(result.stdout),library_sha256=file_hash(library))
     if config.get("native_probe") and not (mode=='layer' and config.get('layer_adapter')):
         return native(config,mode,folder)
     if mode=="layer" and config.get("layer_adapter"):
@@ -155,6 +189,8 @@ class Lab:
         if mode in ("op","layer"):
             return micro(model,c,folder)
         def run(control):
+            if mode not in ("work","quality") and not model.get("diagnostic"):
+                control = None
             vocab = client.fetch("/v1/models")["data"][0]["meta"]["n_vocab"]
             require(vocab==model["vocab"],"vocab mismatch")
             if mode=="tool":

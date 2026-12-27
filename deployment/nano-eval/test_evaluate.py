@@ -49,9 +49,47 @@ class Evaluation(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(evaluate.main(["--explain","--mode","candidate","--target","decode","--profile","fastest"]),0)
-        self.assertIn("L4 移行不可",out.getvalue())
+        self.assertIn("L4 はL0・L1",out.getvalue())
         self.assertIn("500000入力 / 32768生成",out.getvalue())
         self.assertNotIn("L4 e2e",out.getvalue())
+
+    def test_layer_replay_requires_both_phases_and_every_tap(self):
+        lines = []
+        for phase in ("prefill","decode"):
+            lines.extend([f"phase {phase} 1024","cache 1 3","tap sequence 1"])
+            for layer in policy.LAYERS:
+                lines.append(f"layer {layer} 100")
+                for name in ("l_out","ffn_moe_topk","ffn_moe_slots"):
+                    lines.append(f"tap {name}-{layer} 1")
+        text = "\n".join(lines)
+        self.assertTrue(lab.layer_result(text)["passed"])
+        self.assertFalse(lab.layer_result(text.replace("tap sequence 1","tap sequence 0"))["passed"])
+        self.assertFalse(lab.layer_result(text.replace("tap l_out-4 1","tap l_out-4 0"))["passed"])
+        self.assertFalse(lab.layer_result(text.replace("tap l_out-4 1\n",""))["passed"])
+        with self.assertRaises(ValueError):
+            lab.layer_result(text.split("phase decode")[0])
+
+        with self.assertRaises(ValueError):
+            lab.layer_result(text.replace("cache 1 3","",1).replace("phase decode", "phase decode\ncache 1 3"))
+        with self.assertRaises(ValueError):
+            lab.layer_result(text.replace("tap l_out-4 1","tap l_out-4 0\ntap l_out-4 1"))
+
+    def test_quick_runs_layer_replay_without_l0_capture(self):
+        self.cfg.update(mode="quick",mock=False,target="decode")
+        session,code = self.exercise()
+        self.assertEqual(code,"PASSED")
+        self.assertEqual([r["status"] for r in session.rows[:3]],["SKIPPED","PASSED","PASSED"])
+        self.assertEqual(session.rows[2]["case"]["n"],256)
+
+    def test_quick_stage_limit(self):
+        _, self.cfg = evaluate.options(["--through","L2","--target","decode"])
+        session,code = self.exercise()
+        self.assertEqual(code,"PASSED")
+        self.assertEqual([r["level"] for r in session.rows],[0,1,2])
+        self.assertIsNone(session.state["quality_passed"])
+        self.assertFalse(session.state["adoption"])
+        with self.assertRaises(ValueError):
+            evaluate.options(["--mode","full","--through","L2"])
 
     def test_all_stages_and_reports(self):
         session,code = self.exercise()

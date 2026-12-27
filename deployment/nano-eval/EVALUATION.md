@@ -8,6 +8,7 @@
 ./evaluate-nano.sh --help
 ./evaluate-nano.sh --explain --mode candidate --profile fastest --target decode
 ./evaluate-nano.sh --dry-run
+./evaluate-nano.sh --mode quick --through L2 --target decode --profile stable
 ./evaluate-nano.sh --mock
 ./evaluate-nano.sh --status
 ./evaluate-nano.sh --resume
@@ -18,7 +19,9 @@
 
 --explain は選択した条件の試験一覧、制約、移行条件を日本語で表示する。実行状態は変更しない。Macではローカルの設定を参照する。
 
-引数なしは evaluation.json の quick、stable、all。実モデルを使用する。今回の検証は --mock と --dry-run のみ。実測を始める前に必ず dry-run で対象を確認する。試験用設定を変更した場合は --status、--resume にも同じ --config を付ける。合成試験の状態は --mock --status で確認する。
+quick の --through L1 は層再生まで、--through L2 は短縮試験まで実行する。どちらも品質判定を保留し、--resume は元の終了段階を引き継ぐ。
+
+引数なしは evaluation.json の quick、stable、all。実モデルを使用する。実測の前に --explain で対象を確認できる。試験用設定を変更した場合は --status、--resume にも同じ --config を付ける。合成試験の状態は --mock --status で確認する。
 
 ## 設定
 
@@ -41,6 +44,7 @@ build を省略すると検証済みの既存バイナリを使う。指定時�
 |設定|意味|
 |---|---|
 |mode|quick は256の小規模確認、baseline は250Kまで、candidate は段階判定、full は正式条件を明示選択|
+|through|quickの終了段階。nullは通常のL3まで。L1、L2、L3を指定可能|
 |target|decode、prefill、ttft、e2e、workload、quality、all|
 |change|kernel、decode、prefill、cache、sampling、long。long は100K以上を評価|
 |model、sha256、vocab、archive|固定モデル、モデルハッシュ、語彙、既存入力ID。GGUFとMXFP4のファイル名、SHA-256を検査|
@@ -77,7 +81,15 @@ flowchart TD
   F -->|異常| J
 ```
 
-L0は既存probeでQ8、MXFP4、GEMV、GEMM、Attention、Indexer、Top-K、MoE、転送の独立演算を検査する。未捕捉の種類は欠測。L1は指定した代表層のActivation、Router、Expert ID、Indexerの出力を、KVと再帰状態の復元前後で照合する。組み込みの検査は全体グラフでの再生。独立した層単位の実行とMoEキャッシュ状態の復元は未実装。標準状態ではL1を判定保留とし、L4を許可しない。独立アダプタを明示した場合は README.md の契約に従う。quick の実機はL0/L1を省略する。
+L0は既存probeでQ8、MXFP4、GEMV、GEMM、Attention、Indexer、Top-K、MoE、転送の独立演算を検査する。未捕捉の種類は欠測。quickの実機はL0を省略し、L1と256入力のL2・L3を実行する。
+
+### L1 層再生
+
+A～Dの既存ビルドを使う場合は layer_build.py が評価用ディレクトリの layer-builds に診断専用の libllama.so.1 を作る。元の fork-bound-src と fork-bound-build のソース、コンパイル設定、オブジェクトを使用する。B～Dでは overlap-libs のモデルとMoEを使い、Dはさらに mask/trial.o をリンクする。GGMLは対象プロファイルのライブラリを使用する。ビルド入力と生成物のSHA-256は manifest.json に記録する。任意の候補ビルドは対応する layer_adapter がなければ判定保留とする。
+
+probe は16,384コンテキスト、16トークン単位の診断条件で入力を処理する。quickは256入力、その他は8192入力。末尾16トークンのPrefillと、末尾IDをもう一度与える1トークンのDecodeで、それぞれ通常グラフを実行する直前に状態を退避する。KVと再帰状態は llama_state_seq API で復元する。固定分担のMoEはLRU、CRF、スロット表、CPU割当、分担の繰越を復元し、入れ替わったスロットは元のExpert重みで再充填する。動的学習や借用中のキャッシュは対象外。
+
+各層を個別に構築して順番に実行する。代表6層（4、8、17、22、30、32）には通常グラフから取得した直前のActivationを入力する。層出力、Expert選択、スロット割当、取得できた追加テンソルと最終シーケンス状態をバイト単位で照合する。結果の rows は同期待ちを含む層別実行時間（μs）、steps は照合結果、cache は復元したグループ数と再充填数。欠測は判定保留、差異は失敗。診断用の時間はL2の速度に含めない。
 
 L2は各対照と候補をABBAABの順で別プロセスとして起動。256は新規入力、長いDecodeは状態の保存・復元を使用する。Prefillは新規処理。Warm TTFTは履歴を入れてから34追加。状態は構成と入力IDのハッシュを照合する。KVだけでCRFやdynamicの履歴を復元できるとは仮定しない。既存の baseline-27 は独立した測定系列として保管する。条件が一致しない旧結果を新しい試行キャッシュに転用しない。
 
@@ -134,4 +146,26 @@ status.json は最新状態、runs/識別子/state.json は試験別状態。試
 
 report.json は設定、入力とビルドの識別子、試行別データ、判断と欠測を保存。report.csv は指標別の中央値・範囲・目標差、report.md は結果表と品質比較。GPU温度、クロック、使用率、VRAM、CPU使用率、RAM、スワップ、取得可能なPCIeを収集。詳細カルテは diagnostics で独立したフック計測を行う。対応するカウンターを持つ場合のみMoEヒット率・分担・待機時間を集計。GPUとCPUの区間を単純加算しない。通常測定と異なるフック測定は別扱い。数値からの理論上限は処理時間を完全に削減できると仮定した上限。
 
-LinuxのPython 3.10で23件の単体試験、モックの全段階54項目、再開時282件の試行参照の再利用を確認。モックでは小規模のHTTPと合成ロジットを使い、長文と性能値は合成する。実モデルとGPUを用いた測定、新しい正式評価、L0/L1の実機動作、外部アダプタ、常用サービスとの同時利用は未検証。Macの実行環境はSSHとループバック待受を拒否したため、Macでの実行はdry-runと構文確認まで。以前のC 100Kは保持し、Dの進行中の試行は INTERRUPTED として隔離した。
+初回のモック検証でモックの全段階54項目、再開時282件の試行参照の再利用を確認。モックでは小規模のHTTPと合成ロジットを使い、長文と性能値は合成する。L0の全形状、L3・L4、外部アダプタ、常用サービスとの同時利用は未検証。Macの実行環境はSSHとループバック待受を拒否したため、Macでの実行はdry-runと構文確認まで。以前のC 100Kは保持し、Dの進行中の試行は INTERRUPTED として隔離した。
+
+### Linuxでの256入力確認
+
+2026-12-27のRTX A4000で、Linuxの単体試験27件を確認。quickの --through L2 指定と --resume はモックでも確認した。実機のL1は入力IDを固定し、同一プロファイル内の通常グラフと層再生を比較した。
+
+|構成|Prefillの一致数|Decodeの一致数|再充填スロット数（Prefill / Decode）|
+|---|---:|---:|---:|
+|A|25/25|25/25|788 / 65|
+|B|25/25|25/25|788 / 65|
+
+両構成とも、代表層の出力・Expert ID・スロット割当と、直前の層出力、最終シーケンス状態が一致した。再実行時の結果再利用も確認した。C・Dと任意の候補ビルドの実機再生は未検証。
+
+単一コマンドの quick / stable / decode / --through L2 は終了コード0。Aを両側に指定し、同じ試行の結果を再利用した。3回とも新規256入力、256生成、KV再利用0。ウォームアップは40入力・128生成。以下は動作確認値で、正式評価や異なる構成の優劣を示すものではない。
+
+|実機試行|Decode tok/s|Prefill tok/s|TTFT 秒|E2E 秒|
+|---|---:|---:|---:|---:|
+|1|32.672|77.844|3.289|11.094|
+|2|31.514|77.707|3.295|11.387|
+|3|32.647|77.047|3.323|11.134|
+|中央値|32.647|77.707|3.295|11.134|
+
+L0はquickで省略、L1とL2は合格、L3とL4は保留。JSON、CSV、Markdownの出力と試験サーバーの終了を確認。Linuxの結果は ~/project/llm/nano-mac-rpc/baseline-27/quick-results に保存した。

@@ -209,6 +209,10 @@ def stages(cfg):
         result[3].append(case("function",256 if quick else 8192,512,kind=kind))
     if cfg["tool_check"]:
         result[3].append(case("tool",0,128))
+    if quick and cfg.get("through") in ("L1","L2"):
+        result[3] = []
+        if cfg["through"]=="L1":
+            result[2] = []
     if mode in ("candidate","full"):
         result[4] = [c for c in plan(4,metrics,change) if c["target"] is not None]
 

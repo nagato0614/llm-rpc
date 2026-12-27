@@ -91,7 +91,7 @@ Macの実行環境でスクリプト経由のSSH接続は Operation not permitte
 
 ## 評価
 
-Linuxの nano-mac-rpc/baseline-27 に試験専用コード、hook.so、probe、結果を保存。実行中は nano-baseline-stage1 と nano-baseline-stage2 の状態を systemctl --user status で確認する。第1段階は過去の overlap_runner.py を再利用。第2段階は nano-eval の client.py と baseline.py を利用する。単体試験12件はPython 3.10で合格。L0のキャプチャと再生は未検証、L1の状態付き層再生は未実装。
+Linuxの nano-mac-rpc/baseline-27 に試験専用コード、hook.so、probe、結果を保存。実行中は nano-baseline-stage1 と nano-baseline-stage2 の状態を systemctl --user status で確認する。第1段階は過去の overlap_runner.py を再利用。第2段階は nano-eval の client.py と baseline.py を利用する。単体試験12件はPython 3.10で合格。L0のキャプチャと再生は未検証、L1の状態付き層再生の実装と検証は [評価基盤の手順](nano-eval/EVALUATION.md) を参照。
 
 ```sh
 cd ~/project/llm/nano-mac-rpc/baseline-27

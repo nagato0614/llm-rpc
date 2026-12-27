@@ -26,7 +26,7 @@ def source():
                 diff=data.digest(git("diff","--binary","HEAD").hex()),
                 status=git("status","--porcelain").decode().splitlines(),
                 code={p.name:data.file_hash(p) for p in sorted(HERE.iterdir())
-                      if p.suffix in (".cpp",".py",".json",".sh") and p.name!="baseline-results.json"},
+                      if p.suffix in (".cpp",".py",".json",".sh",".inc",".h") and p.name!="baseline-results.json"},
                 profiles=data.file_hash(DEPLOY/"nano-profiles.json"))
 
 def command(args, timeout, **kw):
@@ -111,7 +111,7 @@ def helpers(cfg, root, binary, identity):
         base = ["c++","-std=c++17","-O2",*includes]
         command([*base,"-shared","-fPIC",str(files[1]),"-ldl","-o",str(path/"hook.so")],cfg["timeout"]["build"])
         command([*base,str(files[0]),"-L"+str(binary),"-Wl,-rpath-link,"+str(binary),
-                 "-l:libllama.so.1","-l:libggml.so.1","-l:libggml-base.so.1","-l:libggml-cpu.so.1",
+                 "-l:libllama.so.1","-l:libggml.so.1","-l:libggml-base.so.1","-l:libggml-cpu.so.1","-ldl",
                  "-o",str(path/"probe")],cfg["timeout"]["build"])
         data.write(path/"hashes.json",{n:data.file_hash(path/n) for n in ("hook.so","probe")})
     path = atomic_folder(root/"helpers"/name,build)
@@ -149,6 +149,11 @@ def model(cfg, root, key, identity, candidate):
                   hook=str(helpers_dir/"hook.so"),micro=str(helpers_dir/"probe"),native_probe=True,
                   artifacts=hashes,features=features,identity=identity,profile=key,
                   probe_env=dict(NANO_PROBE_CACHE_MIB=str(spec["cache"]),NANO_PROBE_UBATCH=str(spec["ubatch"])))
+    if not cfg["layer_adapter"] and not (candidate and cfg["build"]):
+        import layer_build
+        layer = layer_build.build(root,ROOT,base,cfg["timeout"]["build"])
+        result["layer_library"] = str(layer/"libllama.so.1")
+        hashes[result["layer_library"]] = data.file_hash(layer/"libllama.so.1")
     if cfg["layer_adapter"]:
         adapter = Path(cfg["layer_adapter"]).expanduser().resolve()
         result["layer_adapter"] = str(adapter)
@@ -162,11 +167,16 @@ def prepare(cfg,root,stages,identity):
     kinds = sorted({c["kind"] for level in stages.values() for c in level if c["n"]})
     if cfg["diagnostics"] and cfg["mode"]!="quick" and 8192 not in lengths:
         lengths.append(8192)
+    if not lengths and cfg["mode"]=="quick":
+        lengths,kinds = [256],["archive"]
     work = any(c["mode"]=="work" for level in stages.values() for c in level)
     archive = Path(cfg["archive"]).expanduser()
     key = data.digest([cfg["sha256"],data.file_hash(archive/"prompt.u32le"),data.file_hash(archive/"prompt.json"),
                        data.file_hash(HERE/"data.py"),lengths,kinds,work])
     def build(path):
+        if kinds==["archive"] and not work and not stages[3]:
+            data.build(path,archive,None,cfg["sha256"],lengths,kinds,False)
+            return
         def tokenize(control):
             data.build(path,archive,lambda s,b:client.fetch("/tokenize",dict(content=s,add_special=b,
                        parse_special=False))["tokens"],cfg["sha256"],lengths,kinds,work)
@@ -181,6 +191,18 @@ def prepare(cfg,root,stages,identity):
     inputs = atomic_folder(root/"inputs"/key,build)
     for entry in models:
         entry["capture"] = str(root/"capture"/data.digest([entry,key]))
+        length = 256 if cfg["mode"]=="quick" else 8192
+        entry["probe_env"]["NANO_PROBE_LENGTH"] = str(length)
+        if cfg["mode"]=="quick":
+            import struct
+            ids = data.archive(archive,length)[0]
+            path = Path(entry["capture"])
+            path.mkdir(parents=True,exist_ok=True)
+            payload = struct.pack(f"<{length+1}I",*ids,ids[-1])
+            if not (path/"ids").exists():
+                (path/"ids").write_bytes(payload)
+            data.require((path/"ids").read_bytes()==payload,"layer IDs changed")
+            entry["layer_ids_sha256"] = data.file_hash(path/"ids")
     return hw,dict(baseline=models[0],candidate=models[1],data=str(inputs),results=str(root/"results"),
                    calibration=cfg["calibration"])
 
@@ -200,5 +222,6 @@ def capture(model,root,archive):
     atomic_folder(dest,build)
     hashes = lab.load(dest/"hashes.json")
     data.require(data.file_hash(dest/"ids")==hashes.pop("ids"),"capture IDs changed")
+    model["layer_ids_sha256"] = data.file_hash(dest/"ids")
     model["capture_index_sha256"] = hashes.pop("index")
     model["capture_files"] = hashes

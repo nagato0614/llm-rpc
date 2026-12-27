@@ -7,10 +7,10 @@
 | 状態 | 内容 |
 |---|---|
 | モック確認済み | 選択、絶対値判定、ノイズ判定、L4への移行と停止、ログ再利用、KVの整合性検査、短縮再生、ID照合、検索位置、重複時間の集計 |
-| 実装済み・実モデル未検証 | L0の一部の演算、L2～L4の個別実行、固定列、Sampling計時、ロジット比較、試験サーバーの起動、KV保存・復元、診断ログ集計 |
-| 未実装・要追加 | L1の状態付き層全体の再生、全演算を網羅するL0キャプチャ、動的学習状態の復元、全区間の依存関係とExpert IDの直接取得、短縮試験の信頼性の自動検証 |
+| 実装済み・実モデル未検証 | L0の一部の演算、L3・L4の個別実行、固定列、Sampling計時、ロジット比較、試験サーバーの起動、KV保存・復元、診断ログ集計 |
+| 未実装・要追加 | 全演算を網羅するL0キャプチャ、動的学習状態の復元、全区間の依存関係とExpert IDの直接取得、短縮試験の信頼性の自動検証 |
 
-**標準構成のautoは不足するL0/L1で停止する。** L2～L4の単独診断は実行経路を持つ。L4の正式判定は全ゲート通過が必要。今回モデルをロードしていない。評価結果、短縮率、合格実績はない。
+単一コマンドの実機確認は [EVALUATION.md](EVALUATION.md) を参照。L4の正式判定には全ゲートの通過が必要。
 
 ## 現状調査
 
@@ -134,9 +134,9 @@ sequenceDiagram
 | sampling | Decode、TTFT、E2E、work |
 | long | 長文のL2とL3を必須化。短文の速度だけで判断しない |
 
-L0は10秒、L1は30秒を準備済みの試験時間の目標とする。probe.cppは実入力の最終16トークンとその次の1トークンについてGGML callbackで独立演算の入力・出力を保存する。同期を伴うため診断専用。連続配置の対応演算を同じデバイスで再生し、出力の完全一致を検査する。CPU→GPU転送は別計時。捕捉対象はMXFP4、Q8、GEMV、GEMM、Attention、Indexer、Top-K、MoE。漏れはmissingに列挙する。単一形状で全種類を得られない場合は追加のキャプチャと対応が必要。計時にはウォームアップ後の3回平均を使う。モデル初期化、重みの配置、キャッシュ状態は実サーバーと異なる。L1は4、8、17、22、30、32を初期候補とし、モデルのis_recr、処理時間、ヒット率で代表性を確認する。
+L0は10秒、L1は30秒を準備済みの試験時間の目標とする。L0のprobe.cppは実入力の最終16トークンとその次の1トークンについてGGML callbackで独立演算の入力・出力を保存する。同期を伴うため診断専用。連続配置の対応演算を同じデバイスで再生し、出力の完全一致を検査する。CPU→GPU転送は別計時。捕捉対象はMXFP4、Q8、GEMV、GEMM、Attention、Indexer、Top-K、MoE。漏れはmissingに列挙する。単一形状で全種類を得られない場合は追加のキャプチャと対応が必要。計時にはウォームアップ後の3回平均を使う。モデル初期化、重みの配置、キャッシュ状態は実サーバーと異なる。L1は4、8、17、22、30、32を初期候補とし、モデルのis_recr、処理時間、ヒット率で代表性を確認する。
 
-L1の実装を追加する際は構成にlayer_adapterの絶対パスとartifactsのSHA-256を追加する。実行契約は adapter request.json response.json。各phaseと層番号nameの組についてms、reference_sha256、output_sha256、stateの配列を返す。stateにはactivation、kv、indexer、router、experts、cacheを含める。MQA/GDPを含む層の入出力、KV更新、分担と合流を通常推論に照合する。現在の検証は返却メタデータの整合性まで。実装がない間はnativeの単体再生をL1の合格に使わない。
+L1の内蔵再生は単一コマンドが作成した layer_library と layer_ids_sha256 を使用する。setup.py で任意のバイナリを指定する場合は layer_adapter の絶対パスと artifacts のSHA-256を追加する。実行契約は adapter request.json response.json。各phaseと層番号nameの組についてms、reference_sha256、output_sha256、stateの配列を返す。stateにはactivation、kv、indexer、router、experts、cacheを含める。MQA/GDPを含む層の入出力、KV更新、分担と合流を通常推論に照合する。外部アダプタの検証は返却メタデータの整合性まで。
 
 L2の状態は /slots/0 のsaveとrestore。llama-context.cppのstate_seq_write_dataからhybrid、recurrent、hybrid-idxの各state_writeに進む。Attention KV、GDPの再帰メモリ、Indexerは対象。CRF、MoE重みキャッシュ、dynamicの学習状態の保存経路は確認できない。復元前に40入力・128生成で標準化し、同じ入力IDを再送して再利用数を確認する。復元時間は別欄。状態キーはモデル、構成、ライブラリ、入力ID、形式を含む。変更した場合は再作成する。復元後の入力は最後の1 IDが再処理され得る。短縮目標は8K、100K、250K、500Kの順に30、60、120、180秒。256～1024生成と500Kの2048生成を使う。
 

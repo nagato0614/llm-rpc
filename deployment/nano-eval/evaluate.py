@@ -36,6 +36,7 @@ def merge(base,changes):
 def options(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode",choices=MODES)
+    parser.add_argument("--through",choices=("L1","L2","L3"),help="quick only: stop after the specified stage")
     parser.add_argument("--target",choices=TARGETS)
     parser.add_argument("--profile",choices=PROFILES)
     parser.add_argument("--config",type=Path)
@@ -47,7 +48,7 @@ def options(argv):
     parser.add_argument("--mock",action="store_true",help="synthetic fixtures and local HTTP server")
     parser.add_argument("--foreground",action="store_true",help="run in this terminal")
     args = parser.parse_args(argv)
-    if args.resume and not any(getattr(args,k) for k in ("mode","profile","target","change")):
+    if args.resume and not any(getattr(args,k) for k in ("mode","profile","target","change","through")):
         base = json.loads(json.dumps(policy.DEFAULT))
         if args.config:
             merge(base,lab.load(args.config))
@@ -56,17 +57,20 @@ def options(argv):
             root = root/"mock"
         if (root/"status.json").exists():
             previous = lab.load(root/"status.json")["settings"]
-            for k in ("mode","profile","target","change"):
-                value = previous[k]
+            for k in ("mode","profile","target","change","through"):
+                value = previous.get(k)
                 setattr(args,k,"workload" if value=="work" else value)
     cfg = json.loads(json.dumps(policy.DEFAULT))
     if args.config:
         merge(cfg,lab.load(args.config))
-    for field in ("mode","target","profile","change"):
+    for field in ("mode","target","profile","change","through"):
         if getattr(args,field):
             cfg[field] = getattr(args,field)
     data.require(cfg["mode"] in MODES and cfg["target"] in TARGETS and cfg["profile"] in PROFILES,"settings")
     data.require(cfg["change"] in policy.CHANGE,"change")
+    if cfg["through"] is not None:
+        data.require(cfg["mode"]=="quick" and cfg["through"] in ("L1","L2","L3"),"through requires quick mode")
+        data.require(cfg["target"]!="quality" or cfg["through"]=="L3","quality requires L3")
     data.require(type(cfg["repeats"])==int and cfg["repeats"]>=3 and cfg["repeats"]%2==1,"odd repeats >=3")
     data.require(all(type(v)==int and v>0 for v in cfg["short_counts"]+cfg["quality_counts"]+cfg["decode_counts"]),"counts")
     data.require(cfg["lengths"]==list(data.LENGTHS),"invalid lengths")
@@ -179,7 +183,8 @@ class Session:
         c,level = row["case"],row["level"]
         if level<2:
             results = [self.lab.sample(c,i,0)[0] for i in (0,1)]
-            return dict(passed=all(r["passed"] for r in results),details=results)
+            return dict(passed=all(r["passed"] for r in results),details=results,
+                        missing=[item for r in results for item in r.get("missing",[])])
         if level==3:
             return self.lab.quality(c)
         stop = self.cfg["mode"]=="candidate" and c["metric"]=="decode"
@@ -226,7 +231,7 @@ class Session:
             row["status"] = "RUNNING"
             self.checkpoint(c)
             started = time.monotonic()
-            if level<2 and cfg["mode"]=="quick" and not cfg["mock"]:
+            if level==0 and cfg["mode"]=="quick" and not cfg["mock"]:
                 result = dict(passed=False,missing=["quick mode excludes model capture"])
             elif c["mode"]=="restore" and not cfg["mock"] and not policy.prepare_allowed(c["n"]) and not self.snapshot_available(c):
                 result = dict(passed=False,missing=["compatible KV"])
@@ -237,7 +242,7 @@ class Session:
                 row.update(status="INCONCLUSIVE",reason="missing evidence or unstable reference")
                 if level<2:
                     micro = False
-                    if cfg["mode"]=="quick":
+                    if cfg["mode"]=="quick" and level==0:
                         row.update(status="SKIPPED",reason="quick mode excludes model capture")
                 elif level==3:
                     quality = False
@@ -245,7 +250,7 @@ class Session:
                     stopped[metric] = "missing compatible state"
             elif level<2 and not result["passed"]:
                 micro = False
-                row.update(status="INCONCLUSIVE",reason="partial coverage")
+                row.update(status="FAILED",reason="layer or operation mismatch")
             elif level==3 and not result["passed"]:
                 quality = False
                 row.update(status="FAILED",reason="quality threshold")
@@ -268,7 +273,7 @@ class Session:
                         row.update(status="CUTOFF",reason=stopped[metric])
                     eligible = set(policy.promote(evidence,calibration))
             self.checkpoint()
-        self.state.update(eligible=sorted(eligible),quality_passed=quality,micro_complete=micro,
+        self.state.update(eligible=sorted(eligible),quality_passed=quality if self.stages[3] else None,micro_complete=micro,
                           performance={m:all(r["status"]=="PASSED" for r in self.rows if r["level"]==4 and r["case"]["metric"]==m)
                                        for m in {c["metric"] for c in self.stages[4]}},
                           formal=bool(self.stages[4]),adoption=False)
@@ -324,6 +329,8 @@ class Session:
         self.state["unmeasured"] = [r["case"] for r in self.rows if r["status"] in ("SKIPPED","INCONCLUSIVE","INVALID","INTERRUPTED")]
         if not self.stages[4]:
             self.state["deferred"] = ["L4","500K"] if self.cfg["mode"] in ("quick","baseline") else []
+        if not self.stages[3]:
+            self.state["deferred"].append("L3")
         self.checkpoint()
         report = dict(**self.state,rows=self.rows)
         replace(self.path/"report.json",report)
@@ -371,7 +378,7 @@ def explain(cfg, stages):
     if mode=="candidate" and cfg["selected"]=="A" and not cfg["build"]:
         print("候補が未指定です。実行には別のプロファイルか候補ビルドが必要です。")
     if mode=="quick" and not cfg["mock"]:
-        print("L0・L1 は省略。256入力の確認を行い、L4は実施しません。")
+        print("L0は省略。L1は256入力の末尾16トークンと次の1トークンで層を再生。L4は実施しません。")
     else:
         print("L0 演算単体の入出力を照合。未捕捉の演算があれば判定保留。")
         if cfg["mock"]:
@@ -379,7 +386,7 @@ def explain(cfg, stages):
         elif cfg["layer_adapter"]:
             print("L1 指定した層再生アダプタを検査。合格は実行結果次第です。")
         else:
-            print("L1 KV復元前後の代表層を照合。層単独の再生とMoEキャッシュ復元が未実装のため判定保留。")
+            print("L1 KV・MoE状態を復元し、単独の層グラフで代表層の出力とExpert選択を照合。")
     if mode=="baseline":
         print("baseline は250Kまで。性能目標未達や品質違反でも必要な測定を続け、500KとL4は保留。")
     if mode=="candidate":
@@ -387,16 +394,16 @@ def explain(cfg, stages):
         if cfg["change"]=="long":
             print("長文専用の変更は8Kだけで打ち切りません。")
     if stages[4]:
-        if not cfg["mock"] and not cfg["layer_adapter"]:
-            print("L4 移行不可。組み込みL1では合格できません。以下のL4は条件付きの計画です。")
-        else:
-            print("L4 はL0・L1・品質などの条件を満たした場合のみ実行。")
+        print("L4 はL0・L1・品質などの条件を満たした場合のみ実行。")
         if mode=="candidate":
             print("校正設定のない指標は正式評価に進めません。")
             if any(c["metric"]=="decode" for c in stages[4]):
                 print(f"Decode 移行条件は500K復元後の2048生成、{cfg['repeats']}回中央値 {cfg['goals']['decode']} tok/s以上。")
+    if not stages[3]:
+        print(f"{cfg['through']}で終了。L3の品質判定は保留。")
     q = cfg["quality"]
-    print(f"L3 品質は自己再現性を先に確認。平均KL≤{q['kl']}、P99≤{q['p99']}、Top1≥{q['top1']:.1%}、NLL差≤{q['nll']}。")
+    if stages[3]:
+        print(f"L3 品質は自己再現性を先に確認。平均KL≤{q['kl']}、P99≤{q['p99']}、Top1≥{q['top1']:.1%}、NLL差≤{q['nll']}。")
     labels = {"cold":"新規入力","warm":"履歴再利用","restore":"KV復元","quality":"固定列比較",
               "function":"機能検査","tool":"ツール呼出し","work":"固定ワークロード"}
     for level in (2,3,4):
@@ -427,7 +434,7 @@ def main(argv=None):
         if cfg["mode"]=="candidate" and cfg["selected"]=="A" and not cfg["build"]:
             notes.append("Choose a candidate profile or source before execution")
         if not cfg["layer_adapter"]:
-            notes.append("Native layer taps do not qualify L1 for formal runs")
+            notes.append("Native L1 requires a matching private diagnostic build")
         print(json.dumps(dict(settings=cfg,stages=stages,source=environment.source(),notes=notes),indent=2,ensure_ascii=False))
         return 0
     if not args.mock and not args.foreground:
