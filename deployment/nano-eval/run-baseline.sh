@@ -12,6 +12,12 @@ case "$phase" in
             run "$p" quality 8192 512 2
         done
         ;;
+    history)
+        for p in A B; do
+            run "$p" history 8192 512 1
+            run "$p" history 8192 512 2
+        done
+        ;;
     calibration)
         for p in C D; do
             run "$p" short 8192 1024 1
@@ -41,7 +47,21 @@ case "$phase" in
         run "$p" work 8192 100000 1
         ;;
     long-quality)
-        for p in A "${3:?selected measured profile}"; do
+        bash "$here/run-baseline.sh" "$lab" history
+        candidates=(A "${3:?selected measured profile}")
+        if python3 - "$lab" <<'PYTEST'
+from pathlib import Path
+import json,sys
+root = Path(sys.argv[1])
+for mode in ("quality","history"):
+    for n in (256,8192):
+        for ref in ("A","B"):
+            path = root/f"B-{mode}-8192-512-2"/f"{n}-{ref}.json"
+            if not json.loads(path.read_text())["pass"]:
+                sys.exit(1)
+PYTEST
+        then candidates+=(B); fi
+        for p in "${candidates[@]}"; do
             run "$p" quality 100000 512 1
             run "$p" quality 100000 512 2
         done

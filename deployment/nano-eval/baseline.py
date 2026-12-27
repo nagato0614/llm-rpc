@@ -52,8 +52,11 @@ def run(profile, mode, folder, n, count):
     def execute(control):
         vocab = client.fetch("/v1/models")["data"][0]["meta"]["n_vocab"]
         ids, _ = data.archive(ARCHIVE, n)
-        if mode=="quality":
-            for length,steps in ((256,128),(8192,512)) if n==8192 else ((n,512),):
+        if mode in ("quality","history"):
+            lengths = ((256,128),(8192,512)) if n==8192 else ((n,512),)
+            if mode=="history":
+                lengths = tuple(reversed(lengths))
+            for length,steps in lengths:
                 prompt,_ = data.archive(ARCHIVE,length)
                 fixed = data.archive(ARCHIVE,20000)[0][17623:17623+steps]
                 dest = folder/str(length)
@@ -103,14 +106,14 @@ def run(profile, mode, folder, n, count):
             return client.complete(ids,1)[0]
         client.complete(data.archive(ARCHIVE,40)[0],128,control=control if mode=='hook' else None)
         return client.complete(ids,count,control=control if mode=="hook" else None)[0]
-    result = client.isolated(cfg,folder,execute,hook=mode in ("hook","quality","work"))
+    result = client.isolated(cfg,folder,execute,hook=mode in ("hook","quality","history","work"))
     data.write(folder/"result.json",result)
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("root",type=Path)
     p.add_argument("profile",choices=["A","B","C","D","B16","C32"])
-    p.add_argument("mode",choices=["quality","speed","short","warm","inputs","work","hook","content"])
+    p.add_argument("mode",choices=["quality","speed","short","warm","inputs","work","hook","content","history"])
     p.add_argument("n",type=int)
     p.add_argument("count",type=int)
     p.add_argument("repeat",type=int)
@@ -121,12 +124,12 @@ def main():
     if not (folder/"result.json").exists():
         folder.mkdir()
         run(a.profile,a.mode,folder,a.n,a.count)
-    if a.mode=="quality" and a.repeat==2:
+    if a.mode in ("quality","history") and a.repeat==2:
         for length in (256,8192) if a.n==8192 else (a.n,):
             for ref in (a.profile,"A"):
                 dest = folder/f"{length}-{ref}.json"
                 if not dest.exists():
-                    other = a.root/f"{ref}-quality-{a.n}-{a.count}-1"
+                    other = a.root/f"{ref}-{a.mode}-{a.n}-{a.count}-1"
                     data.write(dest,compare(other/str(length),folder/str(length)))
     print(folder,flush=True)
 

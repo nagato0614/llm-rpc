@@ -83,7 +83,7 @@ def report(root):
         target = policy.E2E.get((int(n),int(count)))
         if mode=="speed" and target:
             row["e2e_gap_s"] = row["e2e"]-target
-        if mode=="quality":
+        if mode in ("quality","history"):
             for metric in sorted(file.parent.glob("[0-9]*-*.json")):
                 result["quality"][name+"-"+metric.stem] = json.loads(metric.read_text())
         elif mode!="inputs":
