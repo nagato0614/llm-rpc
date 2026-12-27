@@ -458,58 +458,119 @@ class Session:
 def interrupted(*_):
     raise InterruptedError("signal")
 
+def explain_requests(cfg, stages):
+    """Group exactly the requests that share a cached sample in Lab.paired."""
+    metrics = {"decode":"Decode速度","prefill":"Prefill速度","ttft":"TTFT","e2e":"E2E","work":"総時間"}
+    tasks = {"search":"AX7の最新版と合計値を検索","agent":"修正対象・設定値・再テストを指定",
+             "code":"C++の寿命・競合・デッドロック・型を診断","jp":"日本語仕様から期限・状態・排他・寿命を判定",
+             "game":"ゲームの経過時間・保存版・乱数復元・照合方法を判定"}
+    print("段階 | 試験 | 既存履歴 | 新規入力 | 生成 | 測定・合格条件")
+    for level in (2,3,4):
+        groups = {}
+        for c in stages[level]:
+            stop = cfg["mode"]=="candidate" and c["metric"]=="decode"
+            key = (data.digest(lab.physical_case(c,cfg["mock"])),stop)
+            groups.setdefault(key,[]).append(c)
+        for cases in groups.values():
+            c = cases[0]
+            method,n,count,extra = (c[k] for k in ("mode","n","count","extra"))
+            history,new,generated = 0,n,count
+            label = {"cold":"新規","restore":"KV復元","warm":"履歴再利用","partial":"履歴再利用",
+                     "edited":"履歴編集","sequence":"7連続","work":"固定ワークロード","quality":"固定列比較",
+                     "function":c["kind"],"tool":"ツール呼出し"}[method]
+            checks = []
+            for item in cases:
+                metric,goal = item["metric"],item["target"]
+                if metric:
+                    check = metrics[metric]
+                    if goal is not None:
+                        unit = " tok/s以上" if metric in ("decode","prefill") else "秒以内"
+                        check += f" {goal}{unit}"
+                    checks.append(check)
+            if method=="restore":
+                new = extra or 34
+                history = n-new
+            elif method in ("warm","partial","edited"):
+                history,new = n,extra
+                if method=="edited":
+                    checks.append("履歴中央を1トークン変更")
+            elif method=="sequence":
+                history,new,generated = 60000,n-60000,"256×7"
+                checks.append("7回の追加分を合算・各回の再利用数と固定生成IDを照合")
+            elif method=="work":
+                history,new = "引継ぎ","各ターン"
+                checks.append("固定生成ID一致")
+            elif method=="quality":
+                checks.append("同じ生成IDを強制し、各構成の再現性と構成間の出力分布を比較")
+            elif method=="function":
+                generated = f"最大{count}"
+                checks.append(tasks[c["kind"]]+"・正解JSONと一致")
+            elif method=="tool":
+                new,generated = "指示文",f"最大{count}"
+                checks.append("check(path=loop.js)を1回呼ぶ")
+            if len(cases)>1:
+                checks.append("同じ試行を共有")
+            print(f"L{level} | {label} | {history} | {new} | {generated} | {'、'.join(checks)}")
+
 def explain(cfg, stages):
     mode = cfg["mode"]
     target = "workload" if cfg["target"]=="work" else cfg["target"]
+    purpose = {"quick":"短い入力で速度・品質・機能を確認","baseline":"対照の測定値を記録",
+               "candidate":"変更の効果を短縮試験で選別し、合格した条件を正式評価","full":"性能目標と品質を正式評価"}
     print(f"評価計画  {mode} / {target} / {cfg['profile']} → {cfg['selected']}（対照 {cfg['reference']}）")
-    print("計画のみ。サーバー起動・測定・状態変更なし。実行状況は --status で確認。")
-    print("実行時は環境確認、必要なビルド、入力準備、試験、集計、専用サーバー停止の順。")
+    print(f"目的  {purpose[mode]}。")
+    if cfg["change"]!="prefill100":
+        comparison = "同一構成の再現性を確認" if cfg["reference"]==cfg["selected"] else f"{cfg['reference']}を基準に{cfg['selected']}を評価"
+        print(f"比較  {comparison}。")
+    print("表示のみ。サーバー起動・測定・状態変更なし。実行状況は --status で確認。")
     if cfg["mock"]:
-        print("モックは合成データで制御を検証。実機の性能・品質の証拠には使えません。")
-    if mode=="candidate" and cfg["selected"]=="A" and not cfg["build"]:
-        print("候補が未指定です。実行には別のプロファイルか候補ビルドが必要です。")
-    if mode=="quick" and not cfg["mock"]:
-        print("L0は省略。L1は256入力の末尾16トークンと次の1トークンで層を再生。L4は実施しません。")
+        print("合成データで判定処理を検証。実機の性能・品質は測定しません。")
     else:
-        print("L0 演算単体の入出力を照合。未捕捉の演算があれば判定保留。")
-        if cfg["mock"]:
-            print("L1 合成の層再生結果で判定を検証。")
-        elif cfg["layer_adapter"]:
-            print("L1 指定した層再生アダプタを検査。合格は実行結果次第です。")
-        else:
-            print("L1 KV・MoE状態を復元し、単独の層グラフで代表層の出力とExpert選択を照合。")
+        print("実行時はLinuxの空きGPUを使い、試験専用サーバーを起動・終了。常用サーバーは自動停止しません。")
     if cfg["change"]=="prefill100":
-        print("性能はB対照、品質はA対照。復元後の追加分を測定。入力上限100K。")
-    elif mode=="baseline":
-        print("baseline は250Kまで。性能目標未達や品質違反でも必要な測定を続け、500KとL4は保留。")
-    if mode=="candidate" and cfg["change"]!="prefill100":
-        print("候補は指標別に劣化・測定ノイズ・短縮試験の校正を判定。品質違反時は正式評価を停止。")
-        if cfg["change"]=="long":
-            print("長文専用の変更は8Kだけで打ち切りません。")
+        comparison = "Bの性能を記録" if mode=="baseline" else "性能はB対照、品質はA対照"
+        print(f"入力上限100,000。{comparison}。復元時間は別計測。")
+    if mode=="candidate" and not cfg["build"] and (cfg["selected"]=="A" or cfg["change"]=="prefill100"):
+        print("候補ビルドが未指定です。実行には候補を指定してください。")
+    if mode=="quick" and not cfg["mock"] and not cfg["smoke"]:
+        print("L0・L4は省略。L1は256入力の末尾16トークンと次の1トークンを代表6層で再生。")
+        if (stages[2] or stages[3]) and cfg["selected"]!=cfg["reference"]:
+            physical = {data.digest(lab.physical_case(c)) for c in stages[2]}
+            quality = sum(2 if c["mode"]=="quality" else 1 for c in stages[3])
+            starts = 2*(len(physical)*cfg["repeats"]+quality)
+            print(f"時間の目安  全試験を新規実行すると測定用サーバーを{starts}回起動。過去の起動約64秒/回なら起動だけで約{starts*64/60:.0f}分。準備・推論・層再生は別。")
+        print("停止条件  L1の不一致は記録して後続を続行。異常終了・継続的なスワップなどは中断。")
+        if cfg["through"]:
+            print(f"{cfg['through']}まで実行。")
+    else:
+        print("L0は演算の入出力を照合。L1は代表層の出力・Expert選択・状態を照合。未捕捉は判定保留。")
+        if cfg["change"]=="prefill100":
+            print("停止条件  L0・L1の不合格や判定保留でL2以降を省略。")
+            if mode=="candidate":
+                print("L2で性能劣化または改善が測定誤差内なら打ち切り。L3の品質不合格で正式評価を停止。")
+        elif mode=="candidate":
+            print("停止条件  L2は指標別に劣化・測定ノイズ・校正を判定。品質不合格なら正式評価を停止。")
+        elif mode=="full":
+            print("停止条件  L0・L1や品質が不合格でも短縮測定を続行。正式評価は合格時のみ。")
+        elif mode=="baseline":
+            print("L0・L1や品質が不合格でも測定を続行。L4は省略。")
+    if mode=="candidate" and cfg["cutoff"]["slow"] and any(
+            c["metric"]=="decode" for level in (2,4) for c in stages[level]):
+        cutoff = cfg["cutoff"]
+        print(f"Decodeは{cutoff['window']}生成ごとの速度が{cutoff['windows']}回連続で{cutoff['slow_tps']} tok/s未満なら停止。")
     if stages[4]:
-        print("L4 はL0・L1・品質などの条件を満たした場合のみ実行。")
-        if mode=="candidate" and cfg["change"]!="prefill100":
-            print("校正設定のない指標は正式評価に進めません。")
-            if any(c["metric"]=="decode" for c in stages[4]):
-                print(f"Decode 移行条件は500K復元後の2048生成、{cfg['repeats']}回中央値 {cfg['goals']['decode']} tok/s以上。")
-    if not stages[3]:
-        print(f"{cfg['through'] or 'L2'}で終了。L3の品質判定は保留。")
-    q = cfg["quality"]
+        print("L4 はL0・L1と品質の合格が必要。目標中央値に届かないことが確定した指標は打ち切ります。")
     if stages[3]:
-        print(f"L3 品質は自己再現性を先に確認。平均KL≤{q['kl']}、P99≤{q['p99']}、Top1≥{q['top1']:.1%}、NLL差≤{q['nll']}。")
-    labels = {"sequence":"7連続リクエスト","cold":"新規入力","warm":"履歴再利用","restore":"KV復元","quality":"固定列比較",
-              "function":"機能検査","tool":"ツール呼出し","work":"固定ワークロード"}
-    for level in (2,3,4):
-        for case in stages[level]:
-            name = case["metric"] or case["kind"]
-            detail = f"{case['n']}入力 / {case['count']}生成" if case["n"] else f"{case['count']}生成"
-            if case["extra"]:
-                detail += f" / 追加{case['extra']}"
-            if case["target"] is not None:
-                unit = "tok/s以上" if name in ("decode","prefill") else "秒以内"
-                detail += f" / 目標 {case['target']} {unit}"
-            print(f"  L{level} {name} {labels[case['mode']]} {detail}")
-    print(f"性能比較は各{cfg['repeats']}回の中央値。出力は JSON・CSV・Markdown。")
+        q = cfg["quality"]
+        print(f"品質基準  平均KL≤{q['kl']}、P99 KL≤{q['p99']}、Top1≥{q['top1']:.1%}、NLL差≤{q['nll']}。")
+    if stages[2] or stages[3] or stages[4]:
+        print("単位はトークン。履歴再利用は先に履歴を処理して追加分を送信。実際の再利用数も記録します。")
+        explain_requests(cfg, stages)
+    if stages[2] or stages[4]:
+        print(f"性能は各構成{cfg['repeats']}回の中央値。目標のない行は比較用。")
+        if any(c["metric"] in ("ttft","e2e") for level in (2,4) for c in stages[level]):
+            print("TTFTは初回出力まで、E2Eは応答完了までの時間。")
+    print("結果は JSON・CSV・Markdown に保存。")
 
 def batch(argv,profiles):
     start = argv.index("--candidates")

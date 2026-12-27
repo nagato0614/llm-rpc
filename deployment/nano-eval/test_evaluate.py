@@ -82,8 +82,21 @@ class Evaluation(unittest.TestCase):
         with redirect_stdout(out):
             self.assertEqual(evaluate.main(["--explain","--mode","candidate","--target","decode","--profile","fastest"]),0)
         self.assertIn("L4 はL0・L1",out.getvalue())
-        self.assertIn("500000入力 / 32768生成",out.getvalue())
-        self.assertNotIn("L4 e2e",out.getvalue())
+        self.assertIn("L4 | 新規 | 0 | 500000 | 32768 | Decode速度",out.getvalue())
+        self.assertNotIn("| E2E",out.getvalue())
+
+    def test_explain_quick_and_prefill100(self):
+        for args,expected in (
+                ([],["46回起動","履歴再利用 | 256 | 34 | 1","Prefill速度、TTFT、同じ試行を共有","正解JSON"]),
+                (["--change","prefill100","--mode","candidate","--profile","B"],
+                 ["KV復元 | 60000 | 512 | 1","KV復元 | 97952 | 2048 | 1","7連続 | 60000 | 6273 | 256×7"])):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(evaluate.main(["--explain",*args]),0)
+            for text in expected:
+                self.assertIn(text,out.getvalue())
+            self.assertNotIn("500000",out.getvalue())
+            self.assertNotIn("250000",out.getvalue())
 
     def test_layer_replay_requires_both_phases_and_every_tap(self):
         lines = []

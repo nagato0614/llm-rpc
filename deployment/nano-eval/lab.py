@@ -28,10 +28,14 @@ def model_for(cfg,models,c,index):
         return cfg["quality_reference"]
     return models[index]
 
-def key_for(case,config,manifest,repeat,stop):
+def physical_case(case,mock=False):
     physical = {k:v for k,v in case.items() if k not in ("target","metric")}
-    if config.get("mock"):
+    if mock:
         physical.update(metric=case["metric"],target=case["target"])
+    return physical
+
+def key_for(case,config,manifest,repeat,stop):
+    physical = physical_case(case,config.get("mock",False))
     return digest([physical,config,manifest,repeat,stop,policy.SETTINGS,
                    [file_hash(p) for p in sorted(HERE.glob("*.py"))]+[file_hash(TF)]])
 
