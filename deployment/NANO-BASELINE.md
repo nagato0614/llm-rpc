@@ -13,7 +13,7 @@ Ryzen 7 3700X、RTX A4000 16GB、約63 GiB、NemoChonk-Nano-95B-A7B-Preview-MXFP
 |C|overlap-libs → trial2 → fast-runtime/bin、6656 MiB、ubatch 16|8K 41.001 / 41.778 / 41.274、100K 40.210 tok/s 1回|
 |D|overlap-mask → overlap-libs → overlap-score → fast-runtime/bin、6656 MiB、ubatch 16|250K 38.691 tok/s 1回、8K固定列39.674 tok/s 1回|
 
-B～Dは NANO_BALANCE_FIXED=1、NANO_SHORTCUT=shared、GGML_CPU_NANO_FUSE=1。無効にする場合は変数を削除する。trial2のCUDAは動的調整を持つため固定フラグが必須。CではlibllamaとCPUをoverlap-libs、CUDAをtrial2から取得する。Dではlibllamaをoverlap-mask、CUDAをoverlap-scoreから取得する。過去のr1-mapsで確認した。個別のSHA-256は nano-profiles.json に格納。共通のサーバーと依存ライブラリは fast-runtime 由来。Aのビルド元全体の厳密なコミットは未確定。
+B～Dは NANO_BALANCE_FIXED=1、NANO_SHORTCUT=shared、GGML_CPU_NANO_FUSE=1。無効にする場合は変数を削除する。trial2のCUDAは動的調整を持つため固定フラグが必須。CではlibllamaとCPUをoverlap-libs、CUDAをtrial2から取得する。Dではlibllamaをoverlap-mask、CUDAをoverlap-scoreから取得する。過去のr1-mapsで確認した。個別のSHA-256は nano-profiles.json に格納。共通のサーバーと依存ライブラリは fast-runtime 由来。サーバーの表示は build 13576、aa8f990f1、GNU 11.4.0。保存済みfork-bound-srcはこのコミットにFA変更3ファイルを加え、3e303fd951の各ファイルと一致。GGMLはcf11ccf42。f6dff0c69にtrial2、mask、scoreを適用した4ソースのSHA-256は保存済み実験ソースと一致した。
 
 - [DECODE-PERFORMANCE](DECODE-PERFORMANCE.md) c00e838ef。dioはモデル読込時に直接I/Oを使い、46,512 MiBの重みをCUDA_Hostへ置く。FAは全KVを保持しながら選択上限2048を伝え、既存の疎なカーネルを選択。100Kで32.33 tok/s、従来比25.8%改善。選択行の直接参照は32.22。
 - [MOE-DECODE-SCREEN](MOE-DECODE-SCREEN.md) 共有CRFの半減期128。ミスの低CRF側をCPUへ回す。固定50%はミスに対する割合。容量変更とubatch変更を分けて判定する。6912 MiBではCUDA Graph確保に失敗。
@@ -22,6 +22,12 @@ B～Dは NANO_BALANCE_FIXED=1、NANO_SHORTCUT=shared、GGML_CPU_NANO_FUSE=1。�
 - [NANO-OVERLAP](NANO-OVERLAP.md) 646f0c924。DはQ8_0の4ヘッドをまとめて採点し、単一クエリ・単一系列・連続KVのときにマスクを簡略化。索引スコアと選択ID、マスク108条件で一致。長文での品質は再確認が必要。
 - [ZEN2-DECODE](ZEN2-DECODE.md) 4行同時計算とプリフェッチは8スレッドで改善なし。部分再配置は全ミスで低速、損益分岐は約81～87%、加算順も変化。dynamicは平均KL 0.006583、P99 0.077312、Top1 97.66%。Q8 2ワープも品質不合格。再採用しない。
 - [DECODE-40](DECODE-40.md) 旧combinedの500Kは28.37 tok/s。Dの旧500K試験は16,384入力で中断。今回の新規500K、16K・32K正式評価は保留。
+
+## 今回の測定
+
+[機械可読の集計](nano-eval/baseline-results.json) の historical は過去の実測、stage1 は今回の実測、diagnostics は過去の診断。Aは32.594、32.050、33.000 tok/s。中央値32.594、30.68 ms/token。観測範囲0.950 tok/s、中央値比2.91%。同じ条件での暫定検出幅はこの範囲を使う。異なる構成間では双方の範囲の大きい方を使う。3回の範囲から統計的な信頼区間は求めていない。
+
+Bは40.409、40.663、41.106 tok/s。中央値40.663、24.59 ms/token。A比+24.75%、差8.069 tok/sは両系列の観測幅を超えた。BのPrefill中央値は81.859 tok/s。AとBは各対応回の生成テキストSHA-256がすべて一致した。両構成とも履歴の異なる3回の出力は異なる。Teacher Forcingの判定は保留。Bの2回目のDecode中はSMクロック中央値1605 MHz、最大85℃、GPU使用率平均95.9%、GPU受信平均11,336 MB/s。取得を途中で始めたため先行分は欠測。perf_event_paranoid=4でIPC、L3ミスは取得不可。GPUメモリ利用率は帯域の直接測定値ではない。
 
 ## 起動・復旧
 

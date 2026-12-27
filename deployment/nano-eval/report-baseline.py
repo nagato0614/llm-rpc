@@ -2,6 +2,7 @@
 import argparse
 import json
 import statistics as stats
+from datetime import datetime
 from pathlib import Path
 
 import data
@@ -21,9 +22,46 @@ def old(path):
     t = row["timings"]
     data.require(row["valid"] and not row["truncated"] and not t["cache_n"]
                  and row["output"]==t["predicted_n"] and row["input"]==t["prompt_n"],"invalid run")
+    settings = json.loads((path.parent/"settings.json").read_text())
+    data.require(settings["input"]==row["input"] and settings["output"]==row["output"]
+                 and not settings["cache_prompt"] and settings["seed"]==42,"settings")
     return dict(decode=t["predicted_per_second"],prefill=t["prompt_per_second"],
+                input_sha256=settings["input_sha256"],text_sha256=row["text_sha256"],
                 prefill_s=t["prompt_ms"]/1000,decode_s=t["predicted_ms"]/1000,
                 ttft=row["ttft_s"],e2e=row["total_s"],generated=row["output"],input=row["input"])
+
+def hardware(folder, runs, root):
+    samples = []
+    for line in (folder/"telemetry.csv").read_text().splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        stamp = datetime.strptime(" ".join(fields[:2]),"%Y%m%d %H:%M:%S").timestamp()
+        samples.append((stamp,int(fields[3]),int(fields[6]),int(fields[7])))
+    monitor = root/"gpu.csv"
+    gpu = []
+    if monitor.exists():
+        for line in monitor.read_text().splitlines():
+            columns = line.split(",")
+            if len(columns)==8:
+                stamp = datetime.strptime(columns[0],"%Y/%m/%d %H:%M:%S.%f").timestamp()
+                gpu.append((stamp,*map(float,columns[1:])))
+    result = []
+    for path,run in zip(sorted(folder.glob("r*/result.json")),runs):
+        end = json.loads(path.read_text())["end_epoch"]
+        window = [s for s in samples if end-run["decode_s"]<=s[0]<=end]
+        status = (folder/(path.parent.name+"-status")).read_text().splitlines()
+        memory = {line.split(":")[0]:int(line.split()[1]) for line in status
+                  if line.startswith(("VmHWM:","VmSwap:"))}
+        clocks = [s for s in gpu if end-run["decode_s"]<=s[0]<=end]
+        result.append(dict(gpu_samples=len(clocks),sm_mhz=stats.median(s[1] for s in clocks) if clocks else None,
+                           gpu_pct=stats.mean(s[4] for s in clocks) if clocks else None,
+                           memory_busy_pct=stats.mean(s[5] for s in clocks) if clocks else None,
+                           temperature_max_c=max((s[6] for s in clocks),default=None),
+                           samples=len(window),vram_max_mib=max(s[1] for s in window),
+                           rx_mb_s=stats.mean(s[2] for s in window),tx_mb_s=stats.mean(s[3] for s in window),
+                           rss_peak_kib=memory["VmHWM"],swap_kib=memory["VmSwap"]))
+    return result
 
 def report(root):
     history = root.parent/"logs/moe-screen-dec27"
@@ -35,6 +73,9 @@ def report(root):
         runs = [old(p) for p in sorted(folder.glob("r*/result.json"))]
         if runs:
             result["stage1"][key] = summary(runs)
+            result["stage1"][key]["hardware"] = hardware(folder,runs,root)
+            result["stage1"][key]["same_text_as_A"] = [
+                r["text_sha256"]==a["text_sha256"] for r,a in zip(runs,result["stage1"]["A"]["runs"])]
     for file in sorted(root.glob("*-*-*-*-*/result.json")):
         row = json.loads(file.read_text())
         name = file.parent.name

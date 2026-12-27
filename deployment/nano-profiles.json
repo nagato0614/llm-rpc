@@ -6,25 +6,25 @@
     "A": {
       "cache": 5120,
       "ubatch": 32,
-      "quality": "従来常用版",
-      "history": null
+      "quality": "従来常用版。8K/1024中央値",
+      "history": 32.59420633681075
     },
     "B": {
       "cache": 5120,
       "ubatch": 32,
-      "quality": "実Aとの比較待ち",
-      "history": null
+      "quality": "実Aとのロジット比較待ち。8K/1024中央値",
+      "history": 40.66301462711837
     },
     "C": {
       "cache": 6656,
       "ubatch": 16,
-      "quality": "過去の常用条件対照で閾値外。研究用",
+      "quality": "過去の常用条件対照で閾値外。研究用。8K/1024中央値",
       "history": 41.274
     },
     "D": {
       "cache": 6656,
       "ubatch": 16,
-      "quality": "実Aとの比較待ち。研究用",
+      "quality": "実Aとの比較待ち。研究用。8K/512固定列1回",
       "history": 39.674
     }
   },
@@ -45,7 +45,7 @@
     "slots": 1
   },
   "sources": {
-    "A": "fast-runtime",
+    "A": "aa8f990f1 + FA selection limit (3e303fd951), GGML cf11ccf42",
     "B": "C",
     "C": "f6dff0c69 + trial2-vs-main.patch",
     "D": "C + mask.patch + score.patch"
@@ -66,5 +66,6 @@
     "logs/moe-screen-dec27/trial2/libllama.so.1": "be595535d6fbbcaf1e9dc4c65bb54ac3704c790127c72f416aff059d6aeafb83",
     "logs/moe-screen-dec27/overlap-mask/libllama.so.1": "48f1debc910c8b912d139cb2c1fa10280c6ea0909cec38db400c4b38ef5ad1bf",
     "logs/moe-screen-dec27/overlap-score/libggml-cuda.so.1": "51e44cbd40fc0e3e94d8639f4b93e78a928ab7876913ba024fe400b550d67f1b"
-  }
+  },
+  "build": "13576 aa8f990f1 GNU 11.4.0 Linux x86_64"
 }

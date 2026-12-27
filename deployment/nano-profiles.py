@@ -80,7 +80,7 @@ def verify(key, pid=None):
         raise SystemExit("Unexpected model ID")
     print("pid",pid,"model",ids[0],Path(args[args.index("-m")+1]).name)
     print("verified",actual,features)
-    print("build",DATA["sources"][key],{name:FILES[path][:12] for name,path in files.items()})
+    print("build",DATA["build"],DATA["sources"][key],{name:FILES[path][:12] for name,path in files.items()})
 
 def main():
     mode = sys.argv[1]

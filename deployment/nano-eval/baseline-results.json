@@ -1,0 +1,434 @@
+{
+  "historical": {
+    "overlap-speed": {
+      "runs": [
+        {
+          "decode": 41.0012299968205,
+          "prefill": 129.5164432760982,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "f564605810b0be796f5b51cec79eaf36c70a6cfecbd8c7c23a21b0cbc395f966",
+          "prefill_s": 63.250656,
+          "decode_s": 24.950471,
+          "ttft": 63.28581681899959,
+          "e2e": 88.23693755298154,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 41.77784453520678,
+          "prefill": 129.01231935361804,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "cd1e2f95e4d64113dcb9dab6d05bc89e5b67808302d4b6df656460e573ce0ab7",
+          "prefill_s": 63.497811999999996,
+          "decode_s": 24.486663,
+          "ttft": 63.50107856001705,
+          "e2e": 87.9885148779722,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 41.2737040873918,
+          "prefill": 129.2379603252398,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "5621cf6bf5a333b2f3924727afc7a5f35e86ee16b03b0c5e88dfaef6e8cb2c47",
+          "prefill_s": 63.386949,
+          "decode_s": 24.785757,
+          "ttft": 63.39157436101232,
+          "e2e": 88.17808185698232,
+          "generated": 1024,
+          "input": 8192
+        }
+      ],
+      "median": 41.2737040873918,
+      "minimum": 41.0012299968205,
+      "maximum": 41.77784453520678,
+      "ms_token": 24.228501466275663,
+      "gap_ms": -0.771498533724337,
+      "mad": 0.27247409057130056,
+      "observed_range_pct": 1.8816206482023066,
+      "provisional": false
+    },
+    "overlap-depth100": {
+      "runs": [
+        {
+          "decode": 40.209839180679445,
+          "prefill": 126.73211787448574,
+          "input_sha256": "89d4a24c150f4aa323e28e22797b7eab333c604efe459cf274a1868219f11a5e",
+          "text_sha256": "0b155dbfaf100d573b80d003a13495ff9139bc0d6d592c3f7dbd109b368cfbcd",
+          "prefill_s": 789.065958,
+          "decode_s": 50.907938,
+          "ttft": 789.1601854240289,
+          "e2e": 840.0728786480031,
+          "generated": 2048,
+          "input": 100000
+        }
+      ],
+      "median": 40.209839180679445,
+      "minimum": 40.209839180679445,
+      "maximum": 40.209839180679445,
+      "ms_token": 24.86953492916463,
+      "gap_ms": -0.1304650708353705,
+      "mad": 0,
+      "observed_range_pct": 0,
+      "provisional": true
+    },
+    "overlap-depth250m": {
+      "runs": [
+        {
+          "decode": 38.691366867325605,
+          "prefill": 119.03316371689972,
+          "input_sha256": "d998fd9459e00952cd6e891b3c682e69cbf12f4619eb18bdbfaa400d3180e1a2",
+          "text_sha256": "52c7f843a0fa15c5eafafaf9a7e8646bd45fbf8e5e98f0dd01565e0df9abb5b3",
+          "prefill_s": 2100.255023,
+          "decode_s": 52.905859,
+          "ttft": 2100.3699026050163,
+          "e2e": 2153.2885041340487,
+          "generated": 2048,
+          "input": 250000
+        }
+      ],
+      "median": 38.691366867325605,
+      "minimum": 38.691366867325605,
+      "maximum": 38.691366867325605,
+      "ms_token": 25.845558866634097,
+      "gap_ms": 0.8455588666340965,
+      "mad": 0,
+      "observed_range_pct": 0,
+      "provisional": true
+    },
+    "overlap-ref": {
+      "runs": [
+        {
+          "decode": 33.21709838287606,
+          "prefill": 127.75843674327649,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "f564605810b0be796f5b51cec79eaf36c70a6cfecbd8c7c23a21b0cbc395f966",
+          "prefill_s": 64.12101,
+          "decode_s": 30.797392,
+          "ttft": 64.16541251301533,
+          "e2e": 94.96353759302292,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 33.7411093166426,
+          "prefill": 128.91387245612069,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "cd1e2f95e4d64113dcb9dab6d05bc89e5b67808302d4b6df656460e573ce0ab7",
+          "prefill_s": 63.546303,
+          "decode_s": 30.319098,
+          "ttft": 63.55195237102453,
+          "e2e": 93.87188467901433,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 33.901495443678776,
+          "prefill": 128.96550630823472,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "5621cf6bf5a333b2f3924727afc7a5f35e86ee16b03b0c5e88dfaef6e8cb2c47",
+          "prefill_s": 63.520861,
+          "decode_s": 30.17566,
+          "ttft": 63.52792259497801,
+          "e2e": 93.70443332300056,
+          "generated": 1024,
+          "input": 8192
+        }
+      ],
+      "median": 33.7411093166426,
+      "minimum": 33.21709838287606,
+      "maximum": 33.901495443678776,
+      "ms_token": 29.637436950146625,
+      "gap_ms": 4.6374369501466255,
+      "mad": 0.16038612703617616,
+      "observed_range_pct": 2.0283774738406173,
+      "provisional": false
+    }
+  },
+  "stage1": {
+    "A": {
+      "runs": [
+        {
+          "decode": 32.59420633681075,
+          "prefill": 82.8449238087614,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "3b996ad4425575da7c010426844d1cc0c2e725f0cd3be05265018098fca5f791",
+          "prefill_s": 98.88354799999999,
+          "decode_s": 31.385946,
+          "ttft": 98.91830372205004,
+          "e2e": 130.30499189603142,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 32.0503120346948,
+          "prefill": 81.86068129451355,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "95d9e8bed3f481505472a2c959ae82077c95b42885807448005db299c3cd24bb",
+          "prefill_s": 100.072463,
+          "decode_s": 31.918566,
+          "ttft": 100.07572215999244,
+          "e2e": 131.9950879829703,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 32.99994251622916,
+          "prefill": 81.87987476737024,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "2a3cbd04a3a0b6840172f62d086f665417e000ac11d10c91ae06de6bb932a393",
+          "prefill_s": 100.04900500000001,
+          "decode_s": 31.000054,
+          "ttft": 100.05403478204971,
+          "e2e": 131.0548400140251,
+          "generated": 1024,
+          "input": 8192
+        }
+      ],
+      "median": 32.59420633681075,
+      "minimum": 32.0503120346948,
+      "maximum": 32.99994251622916,
+      "ms_token": 30.680299120234604,
+      "gap_ms": 5.680299120234604,
+      "mad": 0.4057361794184118,
+      "observed_range_pct": 2.9134947227166696,
+      "provisional": false,
+      "hardware": [
+        {
+          "gpu_samples": 0,
+          "sm_mhz": null,
+          "gpu_pct": null,
+          "memory_busy_pct": null,
+          "temperature_max_c": null,
+          "samples": 31,
+          "vram_max_mib": 14209,
+          "rx_mb_s": 9639.451612903225,
+          "tx_mb_s": 1214.7096774193549,
+          "rss_peak_kib": 50726916,
+          "swap_kib": 0
+        },
+        {
+          "gpu_samples": 0,
+          "sm_mhz": null,
+          "gpu_pct": null,
+          "memory_busy_pct": null,
+          "temperature_max_c": null,
+          "samples": 31,
+          "vram_max_mib": 14214,
+          "rx_mb_s": 9884.90322580645,
+          "tx_mb_s": 1295.8709677419354,
+          "rss_peak_kib": 50727696,
+          "swap_kib": 0
+        },
+        {
+          "gpu_samples": 0,
+          "sm_mhz": null,
+          "gpu_pct": null,
+          "memory_busy_pct": null,
+          "temperature_max_c": null,
+          "samples": 30,
+          "vram_max_mib": 14222,
+          "rx_mb_s": 8842.866666666667,
+          "tx_mb_s": 1193.3,
+          "rss_peak_kib": 50728440,
+          "swap_kib": 0
+        }
+      ],
+      "same_text_as_A": [
+        true,
+        true,
+        true
+      ]
+    },
+    "B": {
+      "runs": [
+        {
+          "decode": 40.40936783158355,
+          "prefill": 82.74711534081216,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "3b996ad4425575da7c010426844d1cc0c2e725f0cd3be05265018098fca5f791",
+          "prefill_s": 99.00043,
+          "decode_s": 25.315912,
+          "ttft": 99.0353342530434,
+          "e2e": 124.3519708130043,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 40.66301462711837,
+          "prefill": 81.83531844917516,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "95d9e8bed3f481505472a2c959ae82077c95b42885807448005db299c3cd24bb",
+          "prefill_s": 100.10347800000001,
+          "decode_s": 25.157996999999998,
+          "ttft": 100.10854644398205,
+          "e2e": 125.26730901398696,
+          "generated": 1024,
+          "input": 8192
+        },
+        {
+          "decode": 41.106216091641066,
+          "prefill": 81.85942239024278,
+          "input_sha256": "02a9a1a4c036a17607c237719ae4ff071a21267d1b9f30b9b2cb98d33215c7b3",
+          "text_sha256": "2a3cbd04a3a0b6840172f62d086f665417e000ac11d10c91ae06de6bb932a393",
+          "prefill_s": 100.074002,
+          "decode_s": 24.886747,
+          "ttft": 100.07974634796847,
+          "e2e": 124.96724133897806,
+          "generated": 1024,
+          "input": 8192
+        }
+      ],
+      "median": 40.66301462711837,
+      "minimum": 40.40936783158355,
+      "maximum": 41.106216091641066,
+      "ms_token": 24.59237243401759,
+      "gap_ms": -0.4076275659824091,
+      "mad": 0.25364679553482006,
+      "observed_range_pct": 1.7137151941331539,
+      "provisional": false,
+      "hardware": [
+        {
+          "gpu_samples": 0,
+          "sm_mhz": null,
+          "gpu_pct": null,
+          "memory_busy_pct": null,
+          "temperature_max_c": null,
+          "samples": 23,
+          "vram_max_mib": 14214,
+          "rx_mb_s": 9975.521739130434,
+          "tx_mb_s": 1330.0434782608695,
+          "rss_peak_kib": 50728212,
+          "swap_kib": 0
+        },
+        {
+          "gpu_samples": 12,
+          "sm_mhz": 1605,
+          "gpu_pct": 95.91666666666667,
+          "memory_busy_pct": 73.33333333333333,
+          "temperature_max_c": 85,
+          "samples": 24,
+          "vram_max_mib": 14209,
+          "rx_mb_s": 11336.416666666666,
+          "tx_mb_s": 1393.2083333333333,
+          "rss_peak_kib": 50728996,
+          "swap_kib": 0
+        },
+        {
+          "gpu_samples": 12,
+          "sm_mhz": 1590,
+          "gpu_pct": 95.83333333333333,
+          "memory_busy_pct": 73.5,
+          "temperature_max_c": 86,
+          "samples": 24,
+          "vram_max_mib": 14217,
+          "rx_mb_s": 10070.166666666666,
+          "tx_mb_s": 1229.5,
+          "rss_peak_kib": 50729740,
+          "swap_kib": 0
+        }
+      ],
+      "same_text_as_A": [
+        true,
+        true,
+        true
+      ]
+    }
+  },
+  "requests": {},
+  "quality": {},
+  "diagnostics": {
+    "overlap-profile100": {
+      "tokens": 109,
+      "wall_ms_per_token": 28.703723770642203,
+      "partition_ms_per_token": {
+        "GPU idle / CPU graph": 0.676349,
+        "GPU idle / CPU mask": 0.324879,
+        "GPU idle / graph launch": 2.844609,
+        "GPU idle / outside tags": 0.151225,
+        "GPU idle / process other": 0.744359,
+        "GPU idle / sample incl wait": 0.545214,
+        "GPU idle / synchronize": 0.602117,
+        "attention.mask_indices": 0.13358,
+        "attention.score": 0.398646,
+        "attention.sparse": 0.110363,
+        "attention.topk": 0.232744,
+        "copy.DtoH": 0.042274,
+        "copy.HtoD": 0.012772,
+        "kv.selected_dequant": 0.070532,
+        "kv.store_quantized": 0.017328,
+        "memset": 0.053611,
+        "mmvq.mxfp4": 2.951921,
+        "mmvq.q8": 8.982049,
+        "moe.fill": 0.75565,
+        "moe.host_bridge": 0.094897,
+        "moe.router_book_reduce": 0.521331,
+        "other_kernels": 2.965233,
+        "overlapping GPU classes": 5.47204
+      },
+      "gpu_union_by_class_ms": {
+        "attention.mask_indices": 0.194888,
+        "attention.score": 0.831263,
+        "attention.sparse": 0.17502,
+        "attention.topk": 0.341792,
+        "copy.DtoH": 0.042274,
+        "copy.HtoD": 0.012772,
+        "kv.selected_dequant": 0.110924,
+        "kv.store_quantized": 0.053645,
+        "memset": 0.117072,
+        "mmvq.mxfp4": 3.15473,
+        "mmvq.q8": 12.298203,
+        "moe.fill": 6.129273,
+        "moe.host_bridge": 0.463667,
+        "moe.router_book_reduce": 0.883349,
+        "other_kernels": 4.025991
+      }
+    },
+    "overlap-profile250": {
+      "tokens": 110,
+      "wall_ms_per_token": 29.460008427272726,
+      "partition_ms_per_token": {
+        "GPU idle / CPU graph": 0.559604,
+        "GPU idle / CPU mask": 0.749484,
+        "GPU idle / graph launch": 2.086846,
+        "GPU idle / outside tags": 0.158469,
+        "GPU idle / process other": 0.694285,
+        "GPU idle / sample incl wait": 0.475812,
+        "GPU idle / synchronize": 0.605223,
+        "attention.mask_indices": 0.283086,
+        "attention.score": 1.129114,
+        "attention.sparse": 0.13889,
+        "attention.topk": 0.294746,
+        "copy.DtoH": 0.042042,
+        "copy.HtoD": 0.025018,
+        "kv.selected_dequant": 0.093094,
+        "kv.store_quantized": 0.013988,
+        "memset": 0.053613,
+        "mmvq.mxfp4": 2.936248,
+        "mmvq.q8": 8.871252,
+        "moe.fill": 0.727818,
+        "moe.host_bridge": 0.095845,
+        "moe.router_book_reduce": 0.529472,
+        "other_kernels": 2.944156,
+        "overlapping GPU classes": 5.951904
+      },
+      "gpu_union_by_class_ms": {
+        "attention.mask_indices": 0.332284,
+        "attention.score": 1.981869,
+        "attention.sparse": 0.166374,
+        "attention.topk": 0.371114,
+        "copy.DtoH": 0.042042,
+        "copy.HtoD": 0.025018,
+        "kv.selected_dequant": 0.111588,
+        "kv.store_quantized": 0.054095,
+        "memset": 0.117551,
+        "mmvq.mxfp4": 3.136145,
+        "mmvq.q8": 12.3177,
+        "moe.fill": 6.591004,
+        "moe.host_bridge": 0.480646,
+        "moe.router_book_reduce": 0.896151,
+        "other_kernels": 4.0309
+      }
+    }
+  }
+}
