@@ -73,7 +73,7 @@ Dの計測フックは41.025 tok/s、通常中央値との差−0.98%。Sampling
 
 Macの start-codex-nano.sh は既定 stable、明示 --profile fastest または --profile legacy、--list-profiles、--status、--list-models、--check、--fans、-C を受け付ける。Codex自身の --profile は -C の後に置く。fastest は暫定D。実Aとの品質比較で閾値外。stable と legacy は A。Linuxは systemd-run で nano-fast.service を作成。MacセッションごとにSSHで共有ロックを保持し、別のSSHトンネルを127.0.0.1へ張る。切替時は排他ロック、接続、スロット、測定ジョブを確認する。終了後に再実行する。
 
-Linuxの ~/project/llm に nano-profiles.py、nano-profiles.json、start-nano-fast.sh を配備する。python3 nano-profiles.py install C は保存済み実測ライブラリをハッシュ照合して nano-mac-rpc/profiles/C に配置する。B、Dも同様。起動時に試験ディレクトリは不要。既存の fast-runtime、linux-baseline.sh、モデルを使用する。既存配備を上書きせず、新しいハッシュは再測定後に登録する。旧スクリプトは start-nano-fast.legacy-27.sh に退避。停止後に旧ファイルを復元できる。
+Linuxの ~/project/llm に nano-profiles.py、nano-profiles.json、scripts/start-nano-fast.sh を配備する。python3 nano-profiles.py install C は保存済み実測ライブラリをハッシュ照合して nano-mac-rpc/profiles/C に配置する。B、Dも同様。起動時に試験ディレクトリは不要。既存の fast-runtime、linux-baseline.sh、モデルを使用する。既存配備を上書きせず、新しいハッシュは再測定後に登録する。旧スクリプトは start-nano-fast.legacy-27.sh に退避。停止後に旧ファイルを復元できる。
 
 ソースからの再構築は Linux の checkout で以下を実行する。新規出力のハッシュと実測結果は別管理する。過去のリンクは既存オブジェクトを混合したため、全体の同一性は未確認。
 

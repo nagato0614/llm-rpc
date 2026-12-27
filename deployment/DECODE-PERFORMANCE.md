@@ -39,6 +39,7 @@ mkdir -p fast-runtime/bin
 cp -a build-fast-server/bin/. fast-runtime/bin/
 cp -a build-fast-ggml/lib/libggml*.so* fast-runtime/bin/
 install -m 0644 src-cache/deployment/scripts/linux-baseline.sh .
+install -m 0644 src-cache/deployment/nano-profiles.{py,json} ..
 install -m 0755 src-cache/deployment/scripts/start-nano-fast.sh ../start-nano-fast.sh
 ```
 
