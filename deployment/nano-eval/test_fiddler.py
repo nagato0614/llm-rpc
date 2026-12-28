@@ -1,0 +1,28 @@
+import unittest
+from fiddler import select, resources
+from fiddler_build import calibrate
+
+
+class FiddlerTests(unittest.TestCase):
+    def test_decision(self):
+        raw = "\n".join(f"768 4096 {n} 3342336 {2*n} 1 2 9 11" for n in (1,2,4,8,16,32))
+        self.assertEqual(calibrate(raw)["768 4096"]["mask"],"1"*5+"0"*27)
+        with self.assertRaises(ValueError):
+            calibrate(raw.splitlines()[0])
+
+    def test_gate(self):
+        def decide(b,c):
+            return select([dict(variant=v,prefill=p) for v,s in zip("ABC",([10,11,12],b,c))
+                           for p in s],"ABC")
+        self.assertEqual(decide([13,14,15],[7,8,9]),(["B"],False))
+        self.assertEqual(decide([12,14,15],[7,8,10]),([],True))
+        self.assertEqual(decide([13,14,15],[17,16,15]),(["B","C"],False))
+
+    def test_boundaries(self):
+        samples = [[i,10*i,3,200,70,4000,5000] for i in range(4)]
+        self.assertEqual(resources(samples,1,3,10)["rx"]["mib_token"],3)
+        self.assertEqual(resources(samples,3,4,2)["rx"]["mib_token"],15)
+
+
+if __name__=="__main__":
+    unittest.main()

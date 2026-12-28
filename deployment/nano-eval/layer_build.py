@@ -30,7 +30,7 @@ def prefill_sources(out):
         new_part = new[new_pos:new.index(end,new_pos)]
         target.write_text(replace(old,old_part,new_part))
 
-def build(root, runtime, key, timeout, prefill=False, replay=True):
+def build(root, runtime, key, timeout, prefill=False, replay=True, variant=None, inputs_extra=()):
     require(key in ("A","B","C","D"),"unknown replay profile")
     base = runtime/"logs/long-context-500k-1640"
     original = base/"fork-bound-src/src"
@@ -58,6 +58,7 @@ def build(root, runtime, key, timeout, prefill=False, replay=True):
     if prefill:
         require(key=="B","prefill relink requires B")
         inputs.extend([HERE.parents[1]/"src"/name for name in ("llama-moe-cache.cpp","models/nemochonk.cpp")])
+    inputs.extend(inputs_extra)
     identifier = digest([key,prefill,replay,[file_hash(p) for p in inputs]])
     out = root/"layer-builds"/identifier
     if (out/"manifest.json").exists():
@@ -72,6 +73,8 @@ def build(root, runtime, key, timeout, prefill=False, replay=True):
         shutil.copyfile(source/"models.h",out/"models.h")
     if prefill:
         prefill_sources(out)
+    if variant:
+        variant(out)
     if replay:
         cache = out/"llama-moe-cache.cpp"
         s = replace(cache.read_text(),"struct llama_moe_cache::impl {",
