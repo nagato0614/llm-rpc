@@ -119,3 +119,18 @@ flowchart TD
 |32|1385.30|28.89|57.19|234.74|291.93|292.41|
 
 対象形状は768→4096→768、重み3,342,336 bytes。CPU計とGPU計の差の線形補間で交点は約5.71。nが1～5ならCPU、6以上ならGPU。単体のGPU予測と一括実測の差は最大1.86µs。実行時は保存した表を参照する。単体では実行時の多数Expertの一括計算、ページ固定、非同期コピーの重なり、CPUのキャッシュ競合を再現していない。損益分岐点はこの単体試験での目安。
+
+## 試験後の stable 配備
+
+2026-12-28、利用者の指定で stable を旧BからFに変更した。Fは上記試験のCに相当する。fastest はD、legacy はAのまま。旧Bのライブラリとプロンプトキャッシュを保持し、Fのキャッシュを分離する。
+
+Linux の `~/project/llm` で既存のB用ファイルと、上記試験で使用したビルド・校正表を用意する。配備済みの場合は verify だけでよい。新規導入時はサーバー停止中に更新版の nano-profiles.py と nano-profiles.json を配置し、次のように実行する。
+
+```sh
+python3 nano-profiles.py install F "$HOME/nano-fiddler-01"
+python3 nano-profiles.py verify F
+bash start-nano-fast.sh --profile stable
+bash start-nano-fast.sh --status
+```
+
+実測時とSHA-256が一致するlibllamaと校正表のみを profiles/F にコピーする。起動時に試験ディレクトリは不要。再ビルドや再校正でハッシュが変わった場合は、同じ成果物として扱えない。旧Bへ戻すには、利用中のセッションがない状態でサービスを停止し、nano-profiles.json の stable を B に戻して起動する。

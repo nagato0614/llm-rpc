@@ -14,11 +14,22 @@ OUT = ROOT/"profiles"
 FILES = DATA["artifacts"]
 LAYERS = {"A": [], "B": ["overlap-libs","trial2"], "C": ["overlap-libs","trial2"],
           "D": ["overlap-mask","overlap-libs","overlap-score"]}
+LAYERS["F"] = LAYERS["B"]
+
+
+def features(key):
+    values = dict(DATA["features"]) if key!="A" else {}
+    if key=="F":
+        values.update(GGML_OP_OFFLOAD_MIN_BATCH="33",NANO_FID_TABLE=str(OUT/key/"table"))
+    return values
+
 
 def mapping(key):
     files = {}
     for layer in ["fast-runtime/bin", *("logs/moe-screen-dec27/"+x for x in reversed(LAYERS[key]))]:
         files.update({Path(path).name:path for path in FILES if Path(path).parent==Path(layer)})
+    if key=="F":
+        files.update({Path(path).name:path for path in FILES if Path(path).parent==Path("fiddler")})
     return files
 
 def check(path, source):
@@ -27,7 +38,7 @@ def check(path, source):
     if actual != FILES[source]:
         raise SystemExit("SHA-256 mismatch: "+str(path))
 
-def install(key):
+def install(key, experiment=None):
     if key=="A":
         return
     OUT.mkdir(exist_ok=True)
@@ -38,7 +49,12 @@ def install(key):
         new = Path(temp)/key
         new.mkdir()
         for name,source in mapping(key).items():
-            shutil.copy2(ROOT/source,new/name)
+            origin = ROOT/source
+            if key=="F" and experiment and source.startswith("fiddler/"):
+                run = Path(experiment)
+                origin = run/"table" if name=="table" else run/"layer-builds"/json.loads(
+                    (run/"identity.json").read_text())["library"]/name
+            shutil.copy2(origin,new/name)
             check(new/name,source)
         new.rename(dest)
 
@@ -66,12 +82,13 @@ def verify(key, pid=None):
         raise SystemExit("Unexpected model file")
     if actual != {k:str(v) for k,v in expected.items()} or not {"--cpu-moe","--no-repack"}<=set(args):
         raise SystemExit("Server arguments differ")
-    features = DATA["features"] if key!="A" else {}
-    if {k:env[k] for k in DATA["features"] if k in env}!=features or "LD_PRELOAD" in env:
+    expected_features = features(key)
+    checked = set(features("F")) | {"NANO_FID_PROFILE","NANO_FID_JOIN"}
+    if {k:env[k] for k in checked if k in env}!=expected_features or "LD_PRELOAD" in env:
         raise SystemExit("Server environment differs")
     loaded = {line.split()[-1] for line in (proc/"maps").read_text().splitlines() if "/" in line}
     if (proc/"exe").resolve()!=(runtime/"llama-server").resolve() or any(
-            str((runtime/name).resolve()) not in loaded for name in files if name!="llama-server"):
+            str((runtime/name).resolve()) not in loaded for name in files if name not in ("llama-server","table")):
         raise SystemExit("Unexpected executable or loaded libraries")
     api = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with api.open("http://127.0.0.1:8080/v1/models",timeout=5) as response:
@@ -79,7 +96,7 @@ def verify(key, pid=None):
     if ids!=["nano-local"]:
         raise SystemExit("Unexpected model ID")
     print("pid",pid,"model",ids[0],Path(args[args.index("-m")+1]).name)
-    print("verified",actual,features)
+    print("verified",actual,expected_features)
     print("build",DATA["build"],DATA["sources"][key],{name:FILES[path][:12] for name,path in files.items()})
 
 def main():
@@ -91,11 +108,11 @@ def main():
         return
     key = sys.argv[2]
     if mode=="install":
-        install(key)
+        install(key,*sys.argv[3:])
     elif mode=="verify":
         verify(key,*sys.argv[3:])
     elif mode=="features":
-        for name,value in (DATA["features"] if key!="A" else {}).items():
+        for name,value in features(key).items():
             print("--setenv="+name+"="+value)
     elif mode=="settings":
         cfg = DATA["config"][key]

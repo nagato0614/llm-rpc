@@ -1,5 +1,5 @@
 {
-  "stable": "B",
+  "stable": "F",
   "fastest": "D",
   "legacy": "A",
   "config": {
@@ -26,6 +26,12 @@
       "ubatch": 16,
       "quality": "研究用。実A比で品質閾値外。256入力 KL 0.00820 / P99 0.07601 / Top1 96.09% / NLL差 +0.03875。8K KL 0.00201 / P99 0.04109 / Top1 98.46% / NLL差 −0.00518。8K/1024中央値",
       "history": 41.429649316850195
+    },
+    "F": {
+      "cache": 5120,
+      "ubatch": 32,
+      "quality": "Fiddler Prefill。B比8K/256位置の簡易評価のみ。8K/512 Decode中央値",
+      "history": 42.06488017971171
     }
   },
   "features": {
@@ -48,7 +54,8 @@
     "A": "aa8f990f1 + FA selection limit (3e303fd951), GGML cf11ccf42",
     "B": "C",
     "C": "f6dff0c69 + trial2-vs-main.patch",
-    "D": "C + mask.patch + score.patch"
+    "D": "C + mask.patch + score.patch",
+    "F": "B + Fiddler (1db88fd09, MXFP4 768x4096, CPU n<=5)"
   },
   "artifacts": {
     "fast-runtime/bin/llama-server": "46ad1b0e06afe53964e08c2b7f3affc47f33d24c2ba7fb9b3deb7fec248d201c",
@@ -65,7 +72,9 @@
     "logs/moe-screen-dec27/trial2/libggml-cuda.so.1": "12018bed953ce1177e9d6f834f6c87b4e28e512990316e124addb752fe4d6bb0",
     "logs/moe-screen-dec27/trial2/libllama.so.1": "be595535d6fbbcaf1e9dc4c65bb54ac3704c790127c72f416aff059d6aeafb83",
     "logs/moe-screen-dec27/overlap-mask/libllama.so.1": "48f1debc910c8b912d139cb2c1fa10280c6ea0909cec38db400c4b38ef5ad1bf",
-    "logs/moe-screen-dec27/overlap-score/libggml-cuda.so.1": "51e44cbd40fc0e3e94d8639f4b93e78a928ab7876913ba024fe400b550d67f1b"
+    "logs/moe-screen-dec27/overlap-score/libggml-cuda.so.1": "51e44cbd40fc0e3e94d8639f4b93e78a928ab7876913ba024fe400b550d67f1b",
+    "fiddler/libllama.so.1": "9b4683d5be667fa7dbbc54daff512033fa2495c6bc8377541bbc86d12839cb67",
+    "fiddler/table": "6d6415454e2edeb7bae8e426ba4bc99e9c6ad9225ec5d8b83d30cbaad2b1ef24"
   },
   "build": "13576 aa8f990f1 GNU 11.4.0 Linux x86_64"
 }
