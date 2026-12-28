@@ -30,10 +30,10 @@ from unicodedata import east_asian_width
 
 parser = argparse.ArgumentParser(
     prog="nano-token-graph.sh",
-    description="llama-server の生成結果、CPU・RAM・GPU・VRAM の使用状況、GPUクロック・ファン・制限状態を表示します。",
+    description="実行中のNanoテストを優先し、終了後は通常サービスに戻ります。llama-server の生成結果、CPU・RAM・GPU・VRAM の使用状況、GPUクロック・ファン・制限状態を表示します。",
 )
 parser.add_argument("--once", action="store_true", help="生成結果とグラフを一度だけ表示")
-parser.add_argument("--log", type=Path, help="Linux上で読み込むログファイル（指定時はジャーナルより優先）")
+parser.add_argument("--log", type=Path, help="Linux上で読み込むログファイル（指定時は自動検出を無効化）")
 args = parser.parse_args(sys.argv[2:])
 legacy_log = Path(sys.argv[1])
 fast_unit = "nano-fast.service"
@@ -145,7 +145,7 @@ def consume(line, since_start, completed_at):
         prompt_seconds, evaluated_tokens = prompt_stats.pop(number, (None, None))
         entry = Completion(number, tokens, float(match[3]), finished_at, observed,
                            prompt_seconds, evaluated_tokens, generation_seconds)
-        if use_journal and tokens > 0:
+        if server_timings and tokens > 0:
             if len(history) == history.maxlen:
                 awaiting_release.pop(history[0].task, None)
             awaiting_release[number] = entry
@@ -184,7 +184,7 @@ def log_seconds(line):
 def historical_starts(stream, info):
     # 既定ログの起動行を systemd のサービス起動時刻に対応付ける。
     # ジャーナルの欠落やログの編集で対応を確かめられない場合は推定しない。
-    if args.log.resolve() != Path(sys.argv[1]).resolve() or not info.st_size:
+    if source.log.resolve() != legacy_log.resolve() or not info.st_size:
         return {}
     starts = []
     last_elapsed = None
@@ -265,7 +265,7 @@ def match_api_requests(completions):
     known = [entry for entry in completions if entry.finished_at is not None and entry.tokens > 0]
     if not known:
         return {}
-    archive = args.log.parent / "llama-api"
+    archive = source.log.parent / "llama-api"
     matches = {}
     for path in archive.glob("*.jsonl"):
         try:
@@ -451,9 +451,7 @@ class ResourceMonitor:
         current_cpu = f"{usage:.1f}%（{usage / 100:.2f} コア相当）" if usage is not None else "—"
         return f"Nano {current_cpu} | ピーク {format_percent(self.peak_cpu)} | {self.logical_cpus} 論理 CPU"
 
-    def sample(self):
-        pid = unit_pid(service_unit)
-        self.pid = pid
+    def sample(self, pid):
 
         cpu = self.nano_cpu_summary(pid)
         system_cpu = self.system_cpu_usage()
@@ -554,9 +552,9 @@ def completion_table(entries, requests, columns):
         request = requests.get(entry)
         input_tokens = request.input_tokens if request else entry.input_tokens
         cached_tokens = request.cached_tokens if request else None
-        if use_journal and input_tokens is not None and entry.evaluated_tokens is not None:
+        if server_timings and input_tokens is not None and entry.evaluated_tokens is not None:
             cached_tokens = input_tokens - entry.evaluated_tokens
-        first_token = entry.prompt_seconds if use_journal and entry.tokens > 0 else estimate_first_token(entry, request)
+        first_token = entry.prompt_seconds if server_timings and entry.tokens > 0 else estimate_first_token(entry, request)
         evaluation = "—"
         if entry.prompt_seconds is not None:
             evaluation = f"{entry.prompt_seconds:.2f}"
@@ -612,7 +610,7 @@ def render(total_tokens, total_seconds, display_status, resources, resource_hist
         free_rows = rows - len(lines) - len(resource_section) - 4
         available = max(1, free_rows) if live else len(history)
         lines.extend(completion_table(list(history)[-available:], api_requests, columns))
-        first_token_note = "初トークン = サーバー入力処理開始から最初のトークン生成まで" if use_journal else "初トークンは推定（API経過 − 生成時間）"
+        first_token_note = "初トークン = サーバー入力処理開始から最初のトークン生成まで" if server_timings else "初トークンは推定（API経過 − 生成時間）"
         lines.append(f"{first_token_note}  入力評価 = 秒/新規評価トークン数")
     else:
         lines.append("完了した生成はまだありません。")
@@ -659,62 +657,113 @@ def consume_journal(cursor, opened):
     return cursor
 
 
+class Source(NamedTuple):
+    pid: Optional[int]
+    log: Optional[Path]
+    test: bool = False
+
+
+def test_server(excluded, proc=Path("/proc")):
+    # Only follow open logs. Completed runs can remain on disk indefinitely.
+    candidates = []
+    for value in command_output("pgrep", "-u", str(os.getuid()), "-x", "llama-server").split():
+        if not value.isdecimal() or int(value) in excluded:
+            continue
+        pid = int(value)
+        process = proc / value
+        try:
+            if b"nano" not in (process / "cmdline").read_bytes().lower():
+                continue
+            started = int((process / "stat").read_text().rsplit(") ", 1)[1].split()[19])
+        except (OSError, IndexError, ValueError):
+            continue
+        for fd in ("2", "1"):
+            try:
+                link = process / "fd" / fd
+                path = Path(os.readlink(link))
+                if (path.is_absolute() and path.suffix == ".log" and path != legacy_log
+                        and path.is_file() and path.samefile(link) and os.access(path, os.R_OK)):
+                    candidates.append((started, pid, path))
+                    break
+            except OSError:
+                continue  # Process exited or rotated its log during discovery.
+    if candidates:
+        _, pid, path = max(candidates)
+        return Source(pid, path, True)
+
+
+def select_source():
+    if args.log is not None:
+        return Source(unit_pid(legacy_unit), args.log)
+    fast, legacy = unit_pid(fast_unit), unit_pid(legacy_unit)
+    test = test_server((fast, legacy))
+    if test:
+        return test
+    if fast or not legacy:
+        return Source(fast, None)
+    return Source(legacy, legacy_log)
+
+
 def follow():
-    global source_label, completed_tokens, completed_seconds
-    active_pid = None
-    cursor = None
-    journal_opened = False
-    next_journal = 0
+    global completed_tokens, completed_seconds
+    global source, source_label, server_timings
+    source = None
     stream = None
     inode = None
-    start_offset = None
-    previous_view = None
-    timing_history = ()
-    api_requests = {}
-    next_timing_sample = 0.0
-    timing_deadline = 0.0
     starts = {}
     started_at = None
-    monitor = ResourceMonitor()
     resource_history = deque(maxlen=61)
-    sample, resources = monitor.sample()
-    resource_history.append(sample)
-    next_sample = time.monotonic() + 2
-    if not live:
-        time.sleep(0.5)
-        sample, resources = monitor.sample()
-        resource_history.append(sample)
+    next_sample = 0
     try:
         while True:
             if time.monotonic() >= next_sample:
-                sample, resources = monitor.sample()
+                selected = select_source()
+                if selected != source:
+                    if stream is not None:
+                        stream.close()
+                        stream = None
+                    source = selected
+                    server_timings = source.test or source.log is None
+                    if source.test:
+                        source_label = f"テスト {source.log.parent.name} / PID {source.pid}"
+                    elif source.log is None:
+                        source_label = f"{fast_unit} / {profile_label(source.pid)}"
+                    else:
+                        source_label = str(source.log)
+                    completed_tokens = 0
+                    completed_seconds = 0.0
+                    history.clear()
+                    consume(server_start, False, None)
+                    cursor = start_offset = previous_view = None
+                    journal_opened = False
+                    next_journal = next_timing_sample = timing_deadline = 0
+                    timing_history = ()
+                    api_requests = {}
+                    monitor = ResourceMonitor()
+                    resource_history.clear()
+                sample, resources = monitor.sample(source.pid)
                 resource_history.append(sample)
                 next_sample = time.monotonic() + 2
+                if not live:
+                    time.sleep(0.5)
+                    sample, resources = monitor.sample(source.pid)
+                    resource_history.append(sample)
             display_status = None
-            if use_journal:
+            if source.log is None:
                 if time.monotonic() >= next_journal:
-                    if monitor.pid != active_pid:
-                        active_pid = monitor.pid
-                        source_label = f"{fast_unit} / {profile_label(active_pid)}"
-                        completed_tokens = 0
-                        completed_seconds = 0.0
-                        history.clear()
-                        consume(server_start, False, None)
-                        cursor = None
-                        journal_opened = False
                     cursor = consume_journal(cursor, journal_opened)
                     journal_opened = True
                     next_journal = time.monotonic() + 1
-                if not monitor.pid:
+                if not source.pid:
                     display_status = "高速サーバーの起動待ち"
             else:
                 try:
-                    info = args.log.stat()
+                    info = source.log.stat()
                     identity = (info.st_dev, info.st_ino)
                     if stream is None or identity != inode or info.st_size < stream.tell():
                         if stream is not None:
                             stream.close()
-                        stream = args.log.open("rb")
+                        stream = source.log.open("rb")
                         opened_file = os.fstat(stream.fileno())
                         inode = (opened_file.st_dev, opened_file.st_ino)
                         starts = historical_starts(stream, opened_file) if start_offset is None else {}
@@ -736,11 +785,11 @@ def follow():
                         consume(decoded, position >= start_offset, completed_at)
                         position = stream.tell()
                 except FileNotFoundError:
-                    if not live:
-                        parser.exit(1, f"ログが見つかりません — {args.log}\n")
+                    if not live and not source.test:
+                        parser.exit(1, f"ログが見つかりません — {source.log}\n")
                     if start_offset is None:
                         start_offset = 0
-                    display_status = f"ログを待っています — {args.log}"
+                    display_status = f"ログを待っています — {source.log}"
             display_status = display_status or status
             total_tokens = completed_tokens + running_tokens
             total_seconds = completed_seconds + running_seconds
@@ -750,7 +799,7 @@ def follow():
                 timing_history = completions
                 next_timing_sample = now
                 timing_deadline = now + 8
-            if not use_journal and next_timing_sample <= now < timing_deadline:
+            if not server_timings and next_timing_sample <= now < timing_deadline:
                 # 完了ログより後に API の出力レコードが保存されることがある。
                 api_requests = match_api_requests(completions)
                 next_timing_sample = now + 2
@@ -766,13 +815,6 @@ def follow():
         if stream is not None:
             stream.close()
 
-
-# Explicit file mode retains the original monitor's archive and timestamp matching.
-use_journal = args.log is None and (unit_pid(fast_unit) or not unit_pid(legacy_unit))
-service_unit = fast_unit if use_journal else legacy_unit
-if args.log is None:
-    args.log = legacy_log
-source_label = fast_unit if use_journal else str(args.log)
 
 try:
     follow()
