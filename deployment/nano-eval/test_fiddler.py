@@ -1,10 +1,25 @@
+import runpy
 import unittest
+from pathlib import Path
 from cd_analysis import length, overlap, summary
 from fiddler import select, resources
 from fiddler_build import calibrate
 
 
 class FiddlerTests(unittest.TestCase):
+    def test_stable_shortcut(self):
+        profiles = runpy.run_path(str(Path(__file__).resolve().parents[1]/"nano-profiles.py"))
+        data = profiles["DATA"]
+        self.assertEqual([data[k] for k in ("stable","fastest","legacy")],["FS","D","A"])
+        self.assertEqual(profiles["mapping"]("FS"),profiles["mapping"]("F"))
+        features = profiles["features"]
+        self.assertEqual(features("FS"),dict(features("F"),NANO_PREFILL_SHORTCUT="1"))
+        for key in ("A","B","C","D","F"):
+            self.assertNotIn("NANO_PREFILL_SHORTCUT",features(key))
+        self.assertEqual(features("FS")["NANO_SHORTCUT"],"shared")
+        self.assertEqual(features("FS")["GGML_OP_OFFLOAD_MIN_BATCH"],"33")
+        self.assertEqual([data["config"]["FS"][k] for k in ("cache","ubatch")],[5120,32])
+
     def test_intervals(self):
         cpu=[(10,30),(20,40)]
         gpu=[(0,10),(25,35),(30,50)]

@@ -212,3 +212,9 @@ python3 deployment/nano-eval/shortcut_cd.py "$(mktemp -d -t nano-cd.XXXXXXXX)"
 ```
 
 同じディレクトリを引数にすると完了済み試行を再利用。正式試験は64ステップ窓2回または試行2回連続でDecode 30未満なら停止。2048の中央値が3%超低下かつ範囲非重複なら診断後停止、差が小さければ8192初回で3%超低下を再確認。3%は本試験の運用判断。同期付き品質診断のみ7ステップで23.88、24.05となり一旦停止し、ユーザーの継続指示後にこの診断を速度判定から除外した。診断の生ログや重みは公開物に含めない。全語彙512 MiBとトレース・テンソル指紋等を合わせて1 GiB未満。通常サービスは開始時・終了時とも停止。総合評価、長文拡張、実開発試験は実施していない。
+
+## 試験後のstable反映
+
+2026-12-28、試験終了後の依頼で stable を F から FS に変更した。FS は本試験の D で、既存の fastest 用の D とは別。Mac の start-codex-nano.sh と Linux の start-nano-fast.sh は既定で stable を解決する。FS は検証済み profiles/F のバイナリと表を共用し、NANO_PREFILL_SHORTCUT=1 を追加する。サービスの識別キーとプロンプトキャッシュの末尾は FS。旧 F のキャッシュは保持する。
+
+Linux で既存の F を確認し、nano-profiles.py と nano-profiles.json をこの順に start-nano-fast.sh の隣へ反映する。Mac で `./start-codex-nano.sh --check` と `./start-codex-nano.sh --status` を使い、profile=FS と NANO_PREFILL_SHORTCUT=1 を確認できる。旧構成へ戻す場合は JSON の stable を F に戻し、セッション終了後に通常起動する。

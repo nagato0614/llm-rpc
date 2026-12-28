@@ -1,5 +1,5 @@
 {
-  "stable": "F",
+  "stable": "FS",
   "fastest": "D",
   "legacy": "A",
   "config": {
@@ -32,6 +32,12 @@
       "ubatch": 32,
       "quality": "Fiddler Prefill。B比8K/256位置の簡易評価のみ。8K/512 Decode中央値",
       "history": 42.06488017971171
+    },
+    "FS": {
+      "cache": 5120,
+      "ubatch": 32,
+      "quality": "Fiddler + Prefill Shortcut。F比8K/256位置の簡易基準内。8K/512 Prefill中央値114.58、Decode中央値",
+      "history": 42.01179783363821
     }
   },
   "features": {
@@ -55,7 +61,8 @@
     "B": "C",
     "C": "f6dff0c69 + trial2-vs-main.patch",
     "D": "C + mask.patch + score.patch",
-    "F": "B + Fiddler (1db88fd09, MXFP4 768x4096, CPU n<=5)"
+    "F": "B + Fiddler (1db88fd09, MXFP4 768x4096, CPU n<=5)",
+    "FS": "F + NANO_PREFILL_SHORTCUT=1 (bb0b38ec7)"
   },
   "artifacts": {
     "fast-runtime/bin/llama-server": "46ad1b0e06afe53964e08c2b7f3affc47f33d24c2ba7fb9b3deb7fec248d201c",

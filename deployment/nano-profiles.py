@@ -17,14 +17,22 @@ LAYERS = {"A": [], "B": ["overlap-libs","trial2"], "C": ["overlap-libs","trial2"
 LAYERS["F"] = LAYERS["B"]
 
 
+# FS uses the verified F binaries and table, with a separate service and prompt cache key.
+def runtime_key(key):
+    return "F" if key=="FS" else key
+
+
 def features(key):
     values = dict(DATA["features"]) if key!="A" else {}
-    if key=="F":
-        values.update(GGML_OP_OFFLOAD_MIN_BATCH="33",NANO_FID_TABLE=str(OUT/key/"table"))
+    if key=="FS":
+        values["NANO_PREFILL_SHORTCUT"] = "1"
+    if runtime_key(key)=="F":
+        values.update(GGML_OP_OFFLOAD_MIN_BATCH="33",NANO_FID_TABLE=str(OUT/runtime_key(key)/"table"))
     return values
 
 
 def mapping(key):
+    key = runtime_key(key)
     files = {}
     for layer in ["fast-runtime/bin", *("logs/moe-screen-dec27/"+x for x in reversed(LAYERS[key]))]:
         files.update({Path(path).name:path for path in FILES if Path(path).parent==Path(layer)})
@@ -39,6 +47,7 @@ def check(path, source):
         raise SystemExit("SHA-256 mismatch: "+str(path))
 
 def install(key, experiment=None):
+    key = runtime_key(key)
     if key=="A":
         return
     OUT.mkdir(exist_ok=True)
@@ -59,7 +68,7 @@ def install(key, experiment=None):
         new.rename(dest)
 
 def verify(key, pid=None):
-    runtime = BASE if key=="A" else OUT/key
+    runtime = BASE if key=="A" else OUT/runtime_key(key)
     files = mapping(key)
     for name,source in files.items():
         check(runtime/name,source)
@@ -83,7 +92,7 @@ def verify(key, pid=None):
     if actual != {k:str(v) for k,v in expected.items()} or not {"--cpu-moe","--no-repack"}<=set(args):
         raise SystemExit("Server arguments differ")
     expected_features = features(key)
-    checked = set(features("F")) | {"NANO_FID_PROFILE","NANO_FID_JOIN"}
+    checked = set(features("FS")) | {"NANO_FID_PROFILE","NANO_FID_JOIN"}
     if {k:env[k] for k in checked if k in env}!=expected_features or "LD_PRELOAD" in env:
         raise SystemExit("Server environment differs")
     loaded = {line.split()[-1] for line in (proc/"maps").read_text().splitlines() if "/" in line}
@@ -117,7 +126,7 @@ def main():
     elif mode=="settings":
         cfg = DATA["config"][key]
         common = DATA["common"]
-        print(cfg["cache"],cfg["ubatch"],BASE if key=="A" else OUT/key,
+        print(cfg["cache"],cfg["ubatch"],BASE if key=="A" else OUT/runtime_key(key),
               common["ctx"],common["threads"],common["load"],common["share"])
     elif mode=="resolve":
         print(DATA[key])
