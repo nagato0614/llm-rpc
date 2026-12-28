@@ -131,9 +131,9 @@ def discover(api_key, requested=None, list_models=False):
          + "\n接続先のLAN待受設定とファイアウォールも確認してください。")
 
 
-def check_responses(base_url, model, api_key):
+def check_responses(base_url, model, api_key, max_tokens=32):
     payload = {"model": model, "input": "Reply with OK.",
-               "stream": True, "max_output_tokens": 32}
+               "stream": True, "max_output_tokens": max_tokens}
     completed = False
     with request(base_url, "/responses", api_key, payload, timeout=120) as response:
         for raw_line in response:
@@ -164,6 +164,7 @@ def main():
     parser.add_argument("--model", help="モデルID（nano-local 固定。通常は指定不要）")
     parser.add_argument("--list-models", action="store_true", help="モデル一覧を表示して終了")
     parser.add_argument("--check", action="store_true", help="Responses APIの推論・配信を確認して終了")
+    parser.add_argument("--kv-reuse", action="store_true", help="専用中継向け100K/95K設定（start-codex-nano.sh用）")
     parser.add_argument("--dry-run", action="store_true", help="起動コマンドを表示して終了")
     argv = sys.argv[1:]
     split = argv.index("--") if "--" in argv else len(argv)
@@ -189,7 +190,7 @@ def main():
         return 0 if models else 1
     model = select_model(models, args.model)
     if args.check:
-        check_responses(base_url, model, api_key)
+        check_responses(base_url, model, api_key, 512 if args.kv_reuse else 32)
         print("接続・推論確認OK: {} ({})".format(model, base_url))
         return 0
 
@@ -200,15 +201,17 @@ def main():
                 "requires_openai_auth": False, "supports_websockets": False}
     if api_key:
         provider["env_key"] = "LOCAL_LLM_API_KEY"
-    # 500kの上限に達する前に履歴を圧縮し、ツール結果などが増える余裕を残す。
+    window, threshold = (100000, 95000) if args.kv_reuse else (500000, 450000)
+    if args.kv_reuse:
+        provider["stream_idle_timeout_ms"] = 2400000
     command = [codex, "--no-daemon", "-c", 'model_provider="lan_llm"',
                "-c", "features.goals=true",
                "-c", "review_model=" + json.dumps(model),
                "-c", 'sandbox_mode="workspace-write"',
                "-c", "sandbox_workspace_write.network_access=true",
                "-c", 'model_reasoning_effort="low"',
-               "-c", "model_context_window=500000",
-               "-c", "model_auto_compact_token_limit=450000"]
+               "-c", f"model_context_window={window}",
+               "-c", f"model_auto_compact_token_limit={threshold}"]
     # JSONの文字列はTOMLの基本文字列としても有効。シェルのevalは使わない。
     for key, value in provider.items():
         command += ["-c", "model_providers.lan_llm.{}={}".format(key, json.dumps(value, ensure_ascii=False))]

@@ -1,6 +1,14 @@
 # Nano の Codex 圧縮と KV 再利用
 
-実験専用。常用ランチャー、サービス、Codex 本体、モデルには変更を加えない。測定結果は [REPORT.md](REPORT.md) と [RESULT.json](RESULT.json) に収録。
+実験版。数値品質は基準未達のため、通常起動では無効。測定結果は [REPORT.md](REPORT.md) と [RESULT.json](RESULT.json) に収録。
+
+## Mac で選択する
+
+`./start-codex-nano.sh --kv-reuse on` で今回の起動だけ有効にする。例は `./start-codex-nano.sh --profile stable --kv-reuse on -C ~/project/my-app`。省略または `--kv-reuse off` で元の 500K / 450K 設定と直接の SSH 転送を使う。Linux 側のサービス設定、Codex 本体、共有設定ファイルは変更しない。
+
+有効時は 100,000 トークン枠、自動圧縮 95,000、ストリーム待機 40 分。gateway.py は起動ごとに Mac の loopback 動的ポートで直列に中継し、直前の要求をメモリだけに保持する。入力数を SSH 経由で Nano に確認し、生成上限を残枠に収める。変更後の入力が 95,000 を超える場合や条件不一致時は元のツール構成を使う。入力だけで 100,000 以上の場合は切り捨てずに拒否する。実際の再利用量はサーバーのスロット状態にも依存する。
+
+`./start-codex-nano.sh --kv-reuse on --check` は接続と短い推論の確認用。圧縮自体を発生させる試験は以下の独立した評価を使う。
 
 ## 再現
 

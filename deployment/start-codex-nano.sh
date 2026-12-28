@@ -5,8 +5,10 @@ here="$(cd -- "$(dirname -- "$0")" && pwd)"
 fans=off
 memory=off
 profile=stable
-while [[ ${1:-} == --fans || ${1:-} == --profile || ${1:-} == --memory ]]; do
+kv_reuse=off
+while [[ ${1:-} == --kv-reuse || ${1:-} == --fans || ${1:-} == --profile || ${1:-} == --memory ]]; do
     case "$1:${2:-}" in
+        --kv-reuse:on|--kv-reuse:off) kv_reuse=$2 ;;
         --memory:on|--memory:off) memory=$2 ;;
         --fans:on|--fans:off) fans=$2 ;;
         --profile:stable|--profile:fastest|--profile:legacy) profile=$2 ;;
@@ -15,9 +17,10 @@ while [[ ${1:-} == --fans || ${1:-} == --profile || ${1:-} == --memory ]]; do
     shift 2
 done
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo "Usage: $0 [--profile stable|fastest|legacy] [--fans on|off] [--memory on|off] [--status | --list-profiles | --stop] [--check | --list-models | Codex arguments...]"
+    echo "Usage: $0 [--profile stable|fastest|legacy] [--fans on|off] [--memory on|off] [--kv-reuse on|off] [--status | --list-profiles | --stop] [--check | --list-models | Codex arguments...]"
     echo "--fans on: Linuxの制御可能なファンをセッション中100%に設定（既定off）"
     echo "--memory on|off: メモリーの読み込みと生成をまとめて切り替え（既定off）"
+    echo "--kv-reuse on: 実験版の圧縮時KV再利用（100K上限・95K圧縮、品質基準未達、既定off）"
     echo "Example: $0 -C ~/project/my-app"
     exit 0
 fi
@@ -37,7 +40,13 @@ dir=$(mktemp -d /tmp/nano-codex.XXXXXXXX)
 socket="$dir/ssh"
 fan_pid=
 lease_pid=
+gateway_pid=
 cleanup() {
+    if [[ -n $gateway_pid ]]; then
+        kill "$gateway_pid" 2>/dev/null || true
+        wait "$gateway_pid" 2>/dev/null || true
+        rm -f "$dir/gateway.out"
+    fi
     if [[ -n $fan_pid ]]; then
         exec 3>&-
         if ! wait "$fan_pid"; then
@@ -82,7 +91,20 @@ done <"$dir/lease.out"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 ssh "${ssh_opts[@]}" -M -S "$socket" -fNT -o ExitOnForwardFailure=yes \
     -L "127.0.0.1:$port:127.0.0.1:8080" "$host" 3>&-
+if [[ $kv_reuse == on ]]; then
+    gateway="$here/nano-rpc/kv-reuse/gateway.py"
+    if [[ ! -f $gateway ]]; then gateway="$here/kv-reuse/gateway.py"; fi
+    echo "実験版KV再利用を有効化（100K上限・95K圧縮、数値品質基準未達）" >&2
+    mkfifo "$dir/gateway.out"
+    python3 "$gateway" "$port" "$$" >"$dir/gateway.out" 3>&- 4>&- &
+    gateway_pid=$!
+    if ! IFS= read -r port <"$dir/gateway.out" || [[ ! $port =~ ^[0-9]+$ ]]; then
+        echo "KV再利用の中継を起動できませんでした。" >&2
+        exit 1
+    fi
+fi
 args=(--base-url "http://127.0.0.1:$port/v1")
+if [[ $kv_reuse == on ]]; then args+=(--kv-reuse); fi
 case "${1:-}" in
     --check|--list-models) args+=("$1"); shift ;;
 esac
