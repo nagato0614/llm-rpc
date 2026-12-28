@@ -20,7 +20,7 @@ if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     echo "Usage: $0 [--profile stable|fastest|legacy] [--fans on|off] [--memory on|off] [--kv-reuse on|off] [--status | --list-profiles | --stop] [--check | --list-models | Codex arguments...]"
     echo "--fans on: Linuxの制御可能なファンをセッション中100%に設定（既定off）"
     echo "--memory on|off: メモリーの読み込みと生成をまとめて切り替え（既定off）"
-    echo "--kv-reuse on: 実験版の圧縮時KV再利用（100K上限・95K圧縮、品質基準未達、既定off）"
+    echo "--kv-reuse on: 実験版の圧縮時KV再利用（500K上限・450K圧縮、品質基準未達、既定off）"
     echo "Example: $0 -C ~/project/my-app"
     exit 0
 fi
@@ -94,7 +94,7 @@ ssh "${ssh_opts[@]}" -M -S "$socket" -fNT -o ExitOnForwardFailure=yes \
 if [[ $kv_reuse == on ]]; then
     gateway="$here/nano-rpc/kv-reuse/gateway.py"
     if [[ ! -f $gateway ]]; then gateway="$here/kv-reuse/gateway.py"; fi
-    echo "実験版KV再利用を有効化（100K上限・95K圧縮、数値品質基準未達）" >&2
+    echo "実験版KV再利用を有効化（500K上限・450K圧縮、数値品質基準未達）" >&2
     mkfifo "$dir/gateway.out"
     python3 "$gateway" "$port" "$$" >"$dir/gateway.out" 3>&- 4>&- &
     gateway_pid=$!

@@ -10,8 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from adapter import adapt
 
-LIMIT = 100000
-RESERVE = 5000
+LIMIT = 500_000
+# Keep the summary allowance independent of the 450K auto-compaction trigger.
+RESERVE = 5_000
 HOST = "127.0.0.1"
 ROUTES = {
     ("GET", "/v1/models"),
@@ -28,7 +29,7 @@ class Gateway(ThreadingHTTPServer):
         self.lock = threading.Lock()
 
     def connection(self):
-        return http.client.HTTPConnection(HOST, self.upstream, timeout=2400)
+        return http.client.HTTPConnection(HOST, self.upstream, timeout=14_400)
 
     def count(self, body):
         with closing(self.connection()) as conn:

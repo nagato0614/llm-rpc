@@ -164,7 +164,7 @@ def main():
     parser.add_argument("--model", help="モデルID（nano-local 固定。通常は指定不要）")
     parser.add_argument("--list-models", action="store_true", help="モデル一覧を表示して終了")
     parser.add_argument("--check", action="store_true", help="Responses APIの推論・配信を確認して終了")
-    parser.add_argument("--kv-reuse", action="store_true", help="専用中継向け100K/95K設定（start-codex-nano.sh用）")
+    parser.add_argument("--kv-reuse", action="store_true", help="専用中継向け長時間待機設定（start-codex-nano.sh用）")
     parser.add_argument("--dry-run", action="store_true", help="起動コマンドを表示して終了")
     argv = sys.argv[1:]
     split = argv.index("--") if "--" in argv else len(argv)
@@ -201,9 +201,9 @@ def main():
                 "requires_openai_auth": False, "supports_websockets": False}
     if api_key:
         provider["env_key"] = "LOCAL_LLM_API_KEY"
-    window, threshold = (100000, 95000) if args.kv_reuse else (500000, 450000)
+    window, threshold = 500000, 450000
     if args.kv_reuse:
-        provider["stream_idle_timeout_ms"] = 2400000
+        provider["stream_idle_timeout_ms"] = 14_400_000
     command = [codex, "--no-daemon", "-c", 'model_provider="lan_llm"',
                "-c", "features.goals=true",
                "-c", "review_model=" + json.dumps(model),

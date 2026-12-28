@@ -19,7 +19,7 @@ class Stub(BaseHTTPRequestHandler):
         if self.path.endswith("/input_tokens"):
             self.wfile.write(
                 json.dumps(
-                    {"input_tokens": self.server.size if q["tools"] else 94000}
+                    {"input_tokens": self.server.size if q["tools"] else 494000}
                 ).encode()
             )
         else:
@@ -31,7 +31,7 @@ class TestGateway(unittest.TestCase):
     def setUp(self):
         self.stub = HTTPServer((HOST, 0), Stub)
         self.stub.seen = []
-        self.stub.size = 95000
+        self.stub.size = 495000
         self.gateway = Gateway(self.stub.server_port)
         for server in (self.stub, self.gateway):
             threading.Thread(
@@ -72,12 +72,23 @@ class TestGateway(unittest.TestCase):
         )
         self.assertEqual(self.post(self.compact)["tools"], [])
 
+    def test_trigger_is_not_the_reuse_ceiling(self):
+        self.stub.size = 450760
+        self.post(self.turn)
+        out = self.post(self.compact)
+        self.assertEqual(out["tools"], self.turn["tools"])
+        self.assertEqual(out["max_output_tokens"], 49240)
+
+    def test_last_available_token(self):
+        self.stub.size = 499999
+        self.assertEqual(self.post(self.turn)["max_output_tokens"], 1)
+
     def test_headroom(self):
         self.post(self.turn)
-        self.stub.size = 95001
+        self.stub.size = 495001
         out = self.post(self.compact)
         self.assertEqual(out, dict(self.compact, max_output_tokens=6000))
-        self.stub.size = 100000
+        self.stub.size = 500000
         self.post(self.turn, 400)
 
     def test_session_and_model(self):
