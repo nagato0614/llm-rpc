@@ -15,7 +15,7 @@ exec "${NANO_SERVER_BIN:-$PROJECT/llama.cpp/build-cuda/bin/llama-server}" \
   --mmproj "$PROJECT/models/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf" --no-mmproj-offload \
   --host 127.0.0.1 --port 8080 --alias nano-local \
   -c "$CTX" -np 1 -t "$THREADS" -tb 8 -b 256 -ub "$UBATCH" -fa on -ctk q8_0 -ctv q8_0 \
-  --load-mode "$LOAD_MODE" --reasoning-effort low --predict 32768 \
+  --load-mode "$LOAD_MODE" --reasoning-effort low --predict "${NANO_PREDICT:-32768}" \
   --cache-ram 1024 --cache-disk "$PROMPT_CACHE" --cache-disk-max-size 4096 \
   --fit off -ngl 99 --cpu-moe --no-repack --moe-cache-mib "$MOE_CACHE_MIB" --moe-cache-cpu-share "$CPU_SHARE" \
   --metrics

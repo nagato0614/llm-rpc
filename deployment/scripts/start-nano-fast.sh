@@ -73,8 +73,10 @@ if ! systemctl --user is-active --quiet "$unit"; then
     mapfile -t features < <(meta features "$key")
     prompt="$root/cache/fast-prompts-$ctx"
     if [[ $key != A ]]; then prompt="$prompt-$key"; fi
+    predict=${NANO_PREDICT:-128000}
+    [[ $predict =~ ^[1-9][0-9]*$ ]] || exit 2
     systemd-run --user --collect --unit="$unit" --service-type=exec \
-        --setenv="NANO_PROFILE_KEY=$key" "${features[@]}" \
+        --setenv="NANO_PROFILE_KEY=$key" --setenv="NANO_PREDICT=$predict" "${features[@]}" \
         --setenv="LD_LIBRARY_PATH=$runtime" --setenv="NANO_SERVER_BIN=$runtime/llama-server" \
         --setenv="NANO_CTX=$ctx" --setenv="NANO_THREADS=$threads" --setenv="NANO_UBATCH=$ub" \
         --setenv="NANO_LOAD_MODE=$load" --setenv="NANO_MOE_CACHE_MIB=$cache" --setenv="NANO_MOE_CPU_SHARE=$share" \

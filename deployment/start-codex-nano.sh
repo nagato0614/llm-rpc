@@ -5,6 +5,7 @@ here="$(cd -- "$(dirname -- "$0")" && pwd)"
 fans=off
 memory=off
 profile=stable
+predict=128000
 kv_reuse=off
 while [[ ${1:-} == --kv-reuse || ${1:-} == --fans || ${1:-} == --profile || ${1:-} == --memory ]]; do
     case "$1:${2:-}" in
@@ -18,6 +19,7 @@ while [[ ${1:-} == --kv-reuse || ${1:-} == --fans || ${1:-} == --profile || ${1:
 done
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     echo "Usage: $0 [--profile stable|fastest|legacy] [--fans on|off] [--memory on|off] [--kv-reuse on|off] [--status | --list-profiles | --stop] [--check | --list-models | Codex arguments...]"
+    echo "新規サーバーの1応答あたりの既定生成上限: $predict tokens"
     echo "--fans on: Linuxの制御可能なファンをセッション中100%に設定（既定off）"
     echo "--memory on|off: メモリーの読み込みと生成をまとめて切り替え（既定off）"
     echo "--kv-reuse on: 実験版の圧縮時KV再利用（500K上限・450K圧縮、品質基準未達、既定off）"
@@ -79,7 +81,7 @@ if [[ $fans == on ]]; then
 fi
 mkfifo "$dir/lease.in" "$dir/lease.out"
 exec 4<>"$dir/lease.in"
-ssh "${ssh_opts[@]}" -T "$host" "bash ~/project/llm/start-nano-fast.sh --profile $profile --lease" \
+ssh "${ssh_opts[@]}" -T "$host" "NANO_PREDICT=$predict bash ~/project/llm/start-nano-fast.sh --profile $profile --lease" \
     <"$dir/lease.in" >"$dir/lease.out" 3>&- 4>&- &
 lease_pid=$!
 ready=no
