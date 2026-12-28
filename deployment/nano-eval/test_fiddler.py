@@ -1,9 +1,22 @@
 import unittest
+from cd_analysis import length, overlap, summary
 from fiddler import select, resources
 from fiddler_build import calibrate
 
 
 class FiddlerTests(unittest.TestCase):
+    def test_intervals(self):
+        cpu=[(10,30),(20,40)]
+        gpu=[(0,10),(25,35),(30,50)]
+        self.assertEqual(length(cpu+gpu),50)
+        self.assertEqual(overlap(cpu,gpu),15)
+        self.assertEqual(overlap(cpu,[]),0)
+
+    def test_separate_inputs(self):
+        rows=[dict(kind=kind,n=8192,variant="C",pp=dict(rx=x))
+              for kind,x in [("fixed",5),("mixed",15),("fixed",1),("fixed",2)]]
+        self.assertEqual(summary(rows)["fixed8192C"]["pp.rx"],[2,1,5])
+
     def test_decision(self):
         raw = "\n".join(f"768 4096 {n} 3342336 {2*n} 1 2 9 11" for n in (1,2,4,8,16,32))
         self.assertEqual(calibrate(raw)["768 4096"]["mask"],"1"*5+"0"*27)

@@ -155,7 +155,7 @@ def setup(root):
     require(not subprocess.check_output(["nvidia-smi","--query-compute-apps=pid","--format=csv,noheader"]).strip(),"GPU busy")
     return prepare(root)
 
-def profile(log,variant,n,k):
+def profile(log,variant,n,k,*,splits_required=True):
     def columns(label):
         return [x.split() for x in re.findall(label+r" ([^\n]+)",log)]
     rows = [list(map(int,x)) for x in columns("FID")]
@@ -172,7 +172,8 @@ def profile(log,variant,n,k):
 
     splits = columns("FID_SPLIT")
     times = {key:sum(int(x[1]) for x in splits if x[0].startswith(key)) for key in ("CPU","CUDA")}
-    require(times["CUDA"] and (variant=="A" or times["CPU"]),"split hook")
+    if splits_required:
+        require(times["CUDA"] and (variant=="A" or times["CPU"]),"split hook")
     counts = [list(map(int,x)) for x in columns("NANO_COUNT")]
     require([x[0] for x in counts]==[0,k-1],"decode samples")
     _,dh,df,dc,db = [b-a for a,b in zip(*counts)]
@@ -186,7 +187,7 @@ def profile(log,variant,n,k):
     return dict(prefill=dict(host_tokens=n,full_tokens=len(full)*32//28,cpu_full=sum(x[3] for x in full),hits=h,hit=h/(h+c+f),weighted_hit=weighted/(280*n),cpu=c,gpu=h+f,
                              cpu_pairs=p,gpu_pairs=280*n-p,fills=f,evictions=e,bytes=size,mib_token=size/2**20/n,
                              hist=hist,fallback=requested-c if variant=="C" else 0,decision_ns_layer=ns/len(rows),
-                             split_us=times,pre_sync_us=sum(int(x[2]) for x in splits)),
+                             split_us=times if splits else None,pre_sync_us=sum(int(x[2]) for x in splits) if splits else None),
                 decode=dict(hits=dh,hit=dh/(dh+df+dc),weighted_hit=dh/(dh+df+dc),fills=df,evictions=df,
                             cpu=dc,cpu_pairs=dc,gpu=dh+df,gpu_pairs=dh+df,bytes=db,mib_token=db/2**20/(k-1),
                             hist=[dh+df+dc],elapsed_us=dt[0],cpu_us=dt[1],gpu_us=dt[2],wait_us=dt[3]))
