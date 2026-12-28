@@ -12,6 +12,7 @@ import client
 import data
 import lab
 import policy
+import records
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -132,7 +133,9 @@ def upstream(root,cfg):
             command([cmake,"-S",str(path),"-B",str(path/"full"),*flags],timeout,env=env,stdout=log,stderr=log)
             command([cmake,"--build",str(path/"full"),"-j","6","--target","ggml"],timeout,env=env,stdout=log,stderr=log)
         data.write(path/"manifest.json",{"base":base,"files":{p.name:data.file_hash(p) for p in (path/"full/bin").glob("libggml*.so.*")}})
-    atomic_folder(dest,build)
+    if not records.exists(dest):
+        atomic_folder(dest,build)
+    dest = stack.enter_context(records.working(dest))
     manifest = lab.load(dest/"manifest.json")
     lib = dest/"full/bin"
     data.require(manifest["base"]==base and manifest["files"]=={p.name:data.file_hash(p) for p in lib.glob("libggml*.so.*")}
@@ -222,7 +225,9 @@ def model(cfg, root, key, identity, candidate):
         hashes[str(adapter)] = data.file_hash(adapter)
     return result
 
-def prepare(cfg,root,stages,identity):
+def prepare(cfg,root,stages,identity,stack):
+    if records.enabled(root/"capture"):
+        data.require(shutil.which("pigz"),"SSD archives require pigz")
     hw = preflight(cfg,root)
     if cfg.get("exhaustive"):
         identity = dict(profiles=identity["profiles"],hardware={k:hw[k] for k in ("gpu","driver","compiler","python","cmake","cuda")},
@@ -258,7 +263,10 @@ def prepare(cfg,root,stages,identity):
             return {}
         with tempfile.TemporaryDirectory(dir=root) as temp:
             client.isolated(models[0],Path(temp),tokenize,hook=False)
-    inputs = atomic_folder(root/"inputs"/key,build)
+    inputs = root/"inputs"/key
+    if not records.exists(inputs):
+        atomic_folder(inputs,build)
+    inputs = stack.enter_context(records.working(inputs))
     for entry in models:
         entry["capture"] = str(root/"capture"/data.digest([entry,key]))
         length = 256 if cfg["mode"]=="quick" else 8192
@@ -280,7 +288,7 @@ def prepare(cfg,root,stages,identity):
     return hw,dict(baseline=models[0],candidate=models[1],quality_reference=quality_reference,data=str(inputs),results=str(root/"results"),
                    calibration=cfg["calibration"])
 
-def capture(model,root,archive):
+def capture(model,root,archive,stack):
     dest = Path(model["capture"])
     def build(path):
         path.mkdir()
@@ -294,14 +302,17 @@ def capture(model,root,archive):
             command([model["micro"],"capture",model["model"],str(raw),str(path)],
                     policy.SETTINGS["timeout"]["probe"],env=env,stdout=log,stderr=log)
         data.write(path/"hashes.json",{p.name:data.file_hash(p) for p in [path/"index",path/"ids",*path.glob("*.bin")]})
-    if policy.SETTINGS.get("exhaustive") and not dest.exists():
+    if policy.SETTINGS.get("exhaustive") and not records.exists(dest):
         data.require(shutil.disk_usage(root).free >= 100*1024**3,"capture requires 100 GiB free")
-    atomic_folder(dest,build)
+    if not records.exists(dest):
+        atomic_folder(dest,build)
+    dest = stack.enter_context(records.working(dest))
     hashes = lab.load(dest/"hashes.json")
     data.require(data.file_hash(dest/"ids")==hashes.pop("ids"),"capture IDs changed")
     model["layer_ids_sha256"] = data.file_hash(dest/"ids")
     model["capture_index_sha256"] = hashes.pop("index")
     model["capture_files"] = hashes
+    return dest
 
 
 def build_full_inputs(path,archive,tokenize_ids,model_hash,lengths,quality):

@@ -7,6 +7,7 @@ import evaluate
 import re
 
 import data
+import records
 import lighthouse
 
 
@@ -59,7 +60,7 @@ def audit(folder):
                              "interrupted/grade.json","interrupted/st.json")})
 
 
-def recount(run,folder):
+def recount(run,folder,output=None):
     summary = json.loads((run/"summary.json").read_text())
     event = summary["stages"]["L5-C"]
     data.require(event["status"]=="計測FAIL" and (run/"L5-C.error").read_text()=="Codex exit 1","original status")
@@ -69,7 +70,7 @@ def recount(run,folder):
     result["origin"] = summary["id"]
     result["source"] = summary["source"]
     result["original_stage"] = event
-    evaluate.replace(run/"L5-C-audit.json",result)
+    evaluate.replace(output or run/"L5-C-audit.json",result)
     return result
 
 
@@ -79,8 +80,20 @@ def git_source(commit,name):
 
 
 def reusable(root,source,model):
-    for path in sorted((root/"runs").glob("*/L5-C-audit.json"),reverse=True):
-        prior = json.loads(path.read_text())
+    for run in sorted((root/"runs").iterdir(),reverse=True):
+        if run.name.endswith(".tar.gz"):
+            run = run.with_name(run.name[:-7])
+        elif not run.is_dir():
+            continue
+        sidecar = run.with_name(run.name+".audit.json")
+        if sidecar.is_file():
+            prior = json.loads(sidecar.read_text())
+        else:
+            with records.unpack(run) as folder:
+                path = folder/"L5-C-audit.json"
+                if not path.is_file():
+                    continue
+                prior = json.loads(path.read_text())
         old = prior["source"]
         if old["profiles"]!=source["profiles"] or old["status"] or source["status"]:
             continue
@@ -102,21 +115,29 @@ def reusable(root,source,model):
             continue
         if code.split(cutoff,1)[1]!=current.split(cutoff,1)[1]:
             continue
-        for folder in (root/"objects").glob("partial-*"):
-            if not (folder/"interrupted/grade.json").exists() or not (folder/"usage.json").exists():
-                continue
-            if data.file_hash(folder/"usage.json")!=prior["files"]["usage.json"]:
-                continue
-            audited = audit(folder)
-            if audited["files"]!=prior["files"]:
-                continue
-            loaded = json.loads((folder/"loaded.json").read_text())
-            if any(str(Path(name).resolve()) not in loaded for name in model["expected"]):
-                continue
-            return prior
+        for item in (root/"objects").glob("partial-*"):
+            folder = item.with_name(item.name[:-7]) if item.name.endswith(".tar.gz") else item
+            with records.unpack(folder) as files:
+                if not (files/"interrupted/grade.json").exists() or not (files/"usage.json").exists():
+                    continue
+                if data.file_hash(files/"usage.json")!=prior["files"]["usage.json"]:
+                    continue
+                audited = audit(files)
+                if audited["files"]!=prior["files"]:
+                    continue
+                loaded = json.loads((files/"loaded.json").read_text())
+                if any(str(Path(name).resolve()) not in loaded for name in model["expected"]):
+                    continue
+                return prior
     return None
 
 
 if __name__=="__main__":
-    result = recount(Path(sys.argv[1]),Path(sys.argv[2]))
+    run,folder = map(Path,sys.argv[1:3])
+    with records.unpack(folder) as files:
+        if records.archive_path(run).exists():
+            with records.unpack(run) as work:
+                result = recount(work,files,run.with_name(run.name+".audit.json"))
+        else:
+            result = recount(run,files)
     print(json.dumps({key:result[key] for key in ("origin","limit","partial_st","elapsed","request_elapsed")}))

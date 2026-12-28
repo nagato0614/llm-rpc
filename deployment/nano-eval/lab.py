@@ -13,6 +13,7 @@ import traceback
 import sys
 from pathlib import Path
 
+import records
 import client
 import policy
 from data import file_hash, digest, require, write
@@ -53,8 +54,9 @@ def artifact_hashes(folder):
 
 def cached(root,key,run):
     path = root/key
-    if path.exists():
-        record = load(path/"result.json")
+    if records.exists(path):
+        with records.unpack(path) as folder:
+            record = load(folder/"result.json")
         require(record["key"]==key and digest(record["result"])==record["hash"],"corrupt result")
         return record["result"],path
     folder = Path(tempfile.mkdtemp(dir=root,prefix="attempt-"))
@@ -69,6 +71,8 @@ def cached(root,key,run):
         return result,path
     except BaseException:
         (folder/"failure.txt").write_text(traceback.format_exc())
+        if records.enabled(folder):
+            records.pack(folder)
         raise
 
 def native(config, mode, folder):
@@ -264,6 +268,9 @@ class Lab:
     def execute(self,model,c,folder,stop):
         mode,n,count,extra = (c[k] for k in ("mode","n","count","extra"))
         if mode in ("op","layer"):
+            capture = getattr(self,"captures",{}).get(model["capture"])
+            if capture is not None:
+                model = dict(model,capture=str(capture))
             return micro(model,c,folder)
         def run(control):
             if mode not in ("work","quality","sequence") and not model.get("diagnostic") and not getattr(self,"smoke_control",None):
@@ -299,7 +306,7 @@ class Lab:
                 prefix = ids[:-extra] if extra else restore_prefix(ids)
                 if policy.prepare_allowed(n):
                     key = digest(dict(identity=model,prefix=client.token_hash(prefix),format=1))
-                    if not (slots/(key+".json")).exists():
+                    if not client.has_snapshot(slots,key):
                         client.complete(prefix,1,control=control)
                         client.snapshot(slots,prefix,model,True)
                 state = client.snapshot(slots,prefix,model,False)
@@ -338,25 +345,39 @@ class Lab:
         model = model_for(getattr(self,"cfg",None),self.models,c,index)
         key = key_for(c,model,self.manifest,repeat,stop)
         root = self.root
-        if getattr(self,"smoke_control",None) and not (root/key).exists():
+        if getattr(self,"smoke_control",None) and not records.exists(root/key):
             root = self.smoke_control.parent
-        if policy.SETTINGS.get("exhaustive") and (root/key).exists():
+        path = root/key
+        if records.exists(path):
             try:
-                record = load(root/key/"result.json")
-                require(record["hash"]==digest(record["result"]) and record["key"]==key,"record hash")
-                require(record["artifacts"]==artifact_hashes(root/key),"artifact hash")
-                require(record["reference_only"]==policy.SETTINGS.get("reference_only",False),"reference scope")
-            except (KeyError,ValueError,OSError) as error:
-                (root/key).rename(tempfile.mkdtemp(dir=root,prefix="invalid-")+"/sample")
+                with records.unpack(path) as folder:
+                    return self.read_sample(folder,key,c),path
+            except (KeyError,ValueError,OSError,subprocess.CalledProcessError) as error:
+                if not policy.SETTINGS.get("exhaustive"):
+                    raise
+                old = records.archive_path(path) if records.archive_path(path).exists() else path
+                old.rename(Path(tempfile.mkdtemp(dir=root,prefix="invalid-"))/old.name)
                 policy.SETTINGS["invalidated"] = str(error)
         result,path = cached(root,key,lambda folder:self.execute(model,c,folder,stop))
+        self.verify_sample(path,c,result)
+        return result,path
+
+    def read_sample(self,folder,key,c):
+        record = load(folder/"result.json")
+        require(record["hash"]==digest(record["result"]) and record["key"]==key,"record hash")
+        if policy.SETTINGS.get("exhaustive"):
+            require(record["artifacts"]==artifact_hashes(folder),"artifact hash")
+            require(record["reference_only"]==policy.SETTINGS.get("reference_only",False),"reference scope")
+        self.verify_sample(folder,c,record["result"])
+        return record["result"]
+
+    def verify_sample(self,path,c,result):
         if c["mode"] not in ("op","layer"):
             telemetry = path/"telemetry.jsonl"
             require(telemetry.stat().st_size>0,"missing telemetry")
             require(result["telemetry_sha256"]==file_hash(telemetry),"changed telemetry")
         if c["mode"]=="quality":
             require(result["logit_files"]=={p.name:file_hash(p) for p in path.glob("row-*.f32")},"logit cache")
-        return result,path
 
     def diagnose(self,index):
         import analysis
@@ -371,7 +392,10 @@ class Lab:
             else:
                 result["missing"] = ["layer counters unavailable in binary"]
             return result
-        return cached(self.root,key,run)[0]
+        result,path = cached(self.root,key,run)
+        if path.is_dir() and records.enabled(path):
+            records.pack(path)
+        return result
 
     def prepare(self,index,n):
         model = self.models[index]
@@ -386,7 +410,10 @@ class Lab:
         if c["mode"] in ("function","tool"):
             results = [self.sample(c,i,0)[0]["passed"] for i in (0,1)]
             return dict(case=c,passed=all(results),functional=results)
-        compare = runpy.run_path(str(TF))["compare"]
+        compare_files = runpy.run_path(str(TF))["compare"]
+        def compare(a,b):
+            with records.unpack(a) as left, records.unpack(b) as right:
+                return compare_files(left,right)
         ref = self.sample(c,0,0)[1]
         scores = []
         for index in (0,1):

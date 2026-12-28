@@ -23,6 +23,7 @@ import replay
 import reporting
 import stages
 import storage
+import records
 import trial
 
 HERE = Path(__file__).resolve().parent
@@ -153,10 +154,10 @@ class Run:
             root = Path(line.split(" ",2)[2])
             status = lab.load(root/"status.json")
             report = Path(status["report"])
-            data.require(status.get("recovery") and report.is_file(),"incomplete acceptance")
-            return dict(exit=code,report=str(report),hash=data.file_hash(report))
+            data.require(status.get("recovery") and records.exists(report.parent),"incomplete acceptance")
+            return dict(exit=code,report=str(report),hash=records.report_hash(report))
         value,metadata,_ = self.store.get("acceptance",inputs,run)
-        data.require(data.file_hash(Path(value["report"]))==value["hash"],"acceptance changed")
+        data.require(records.report_hash(Path(value["report"]))==value["hash"],"acceptance changed")
         row.update(metadata)
         return value["exit"]
 
@@ -192,12 +193,14 @@ class Run:
         code = self.command(row,OPTIONS+["--config",str(self.root/"config.json")],True)
         status = lab.load(Path(self.config["root"])/"prefill100/status.json")
         data.require(status["settings"]["run_id"]==self.id,"wrong run")
-        report = lab.load(Path(status["report"]))
+        with records.unpack(Path(status["report"]).parent) as folder:
+            report = lab.load(folder/"report.json")
         self.summary.update(rows=report["rows"],samples=report.get("samples",[]),
                             formal_complete=report.get("complete",False),adoption=report.get("adoption",False))
         for sample in self.summary["samples"]:
-            path = Path(self.config["root"])/"prefill100/results"/sample["cache_key"]/"result.json"
-            data.require(data.file_hash(path)==sample["sha256"],"sample changed after collection")
+            path = Path(self.config["root"])/"prefill100/results"/sample["cache_key"]
+            with records.unpack(path) as folder:
+                data.require(data.file_hash(folder/"result.json")==sample["sha256"],"sample changed after collection")
         if not self.summary["formal_complete"]:
             row["reason"] = "計測未完了"
         return code
@@ -218,8 +221,9 @@ class Run:
         inputs = ROOT/"replay-input.json"
         dependencies = [model,data.file_hash(inputs),hashes("replay.py","client.py")]
         _,info,source = self.store.get("ids",dependencies,lambda path:replay.create(path,model,inputs))
-        results,info,_ = self.store.get("replay",[info["key"],data.file_hash(source/"ids.json")],
-                                       lambda path:replay.benchmark(path,model,source))
+        with records.unpack(source) as folder:
+            results,info,_ = self.store.get("replay",[info["key"],data.file_hash(folder/"ids.json")],
+                                           lambda path:replay.benchmark(path,model,folder))
         row.update(info)
         evaluate.replace(self.root/"replay.json",results)
         return 0
@@ -265,7 +269,11 @@ class Run:
         passed = self.summary["complete"] and all(s["exit"]==0 for s in states.values())
         self.summary["decision"] = "PASS" if passed else "FAIL"
         self.publish()
-        print(self.root/"CHAT_REPORT.md",flush=True)
+        if records.enabled(self.root):
+            records.pack(self.root)
+            print(records.archive_path(self.root),flush=True)
+        else:
+            print(self.root/"CHAT_REPORT.md",flush=True)
         return int(not passed)
 
 
@@ -292,9 +300,10 @@ def main(argv):
     if args.monitor:
         storage.validate()
         folder = Path(lab.load(ROOT/"latest.json")["path"])
-        print((folder/"CHAT_REPORT.md").read_text())
-        summary = lab.load(folder/"summary.json")
-        status = Path(lab.load(folder/"config.json")["root"])/"prefill100/status.json"
+        with records.unpack(folder) as path:
+            print((path/"CHAT_REPORT.md").read_text())
+            summary = lab.load(path/"summary.json")
+            status = Path(lab.load(path/"config.json")["root"])/"prefill100/status.json"
         if status.is_file():
             state = lab.load(status)
             if state["settings"].get("run_id")==summary["id"]:
@@ -303,7 +312,8 @@ def main(argv):
     if args.compare:
         for run in args.compare:
             data.require(uuid.UUID(run).hex==run,"run ID")
-            record = lab.load(ROOT/"runs"/run/"summary.json")
+            with records.unpack(ROOT/"runs"/run) as folder:
+                record = lab.load(folder/"summary.json")
             print(json.dumps({k:record.get(k) for k in ("id","decision","history","agent")},ensure_ascii=False))
         return 0
     if sys.platform!="linux":

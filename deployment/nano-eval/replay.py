@@ -64,7 +64,7 @@ def run(folder,model,case,kind):
             state = Path(model["slots"])
             previous = ids[:prefix]
             key = data.digest(dict(identity=model,prefix=client.token_hash(previous),format=1))
-            if not (state/(key+".json")).exists():
+            if not client.has_snapshot(state,key):
                 client.complete(previous,1,control=hook)
                 client.snapshot(state,previous,model,True)
             restored = client.snapshot(state,previous,model,False)

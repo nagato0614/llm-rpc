@@ -13,6 +13,8 @@ import sys
 import tempfile
 import time
 
+from contextlib import ExitStack
+import records
 import client
 import data
 import environment
@@ -160,6 +162,9 @@ class Session:
         self.reused = self.completed = 0
         self.identity = data.digest([cfg,identity])
         self.path = root/"runs"/self.identity
+        previous = records.archive_path(self.path)
+        if previous.exists():
+            previous.rename(Path(tempfile.mkdtemp(dir=self.path.parent,prefix="previous-"))/previous.name)
         self.path.mkdir(parents=True,exist_ok=True)
         self.state = dict(status="RUNNING",pid=os.getpid(),start=self.started,identity=self.identity,
                           mode=cfg["mode"],mock=cfg["mock"],profile=cfg["selected"],target=cfg["target"],
@@ -197,20 +202,24 @@ class Session:
         if self.cfg.get("exhaustive"):
             self.current["run_id"] = self.cfg["run_id"]
             self.current["started"] = time.time()
-            self.current["action"] = "reuse" if path.exists() else "new"
-        if path.exists():
+            self.current["action"] = "reuse" if records.exists(path) else "new"
+        if records.exists(path):
             self.reused+=1
         for attempt in range(self.cfg["retry"]+1):
             try:
                 value = self.original(case,index,repeat,stop)
                 if self.cfg.get("exhaustive"):
-                    record = lab.load(value[1]/"result.json")
+                    with records.unpack(value[1]) as folder:
+                        record = lab.load(folder/"result.json")
+                        sha = data.file_hash(folder/"result.json")
+                        acquired = (folder/"result.json").stat().st_mtime
                     self.current["origin"] = record["run_id"]
                     if self.cfg.get("invalidated"):
                         self.current.update(action="rerun",reason=self.cfg.pop("invalidated"))
-                    self.current.update(ended=time.time(),sha256=data.file_hash(value[1]/"result.json"),
-                                        acquired=value[1].stat().st_mtime)
+                    self.current.update(ended=time.time(),sha256=sha,acquired=acquired)
                     self.state.setdefault("samples",[]).append(dict(self.current))
+                if value[1].is_dir() and records.enabled(value[1]):
+                    records.pack(value[1])
                 self.completed+=1
                 return value
             except (TimeoutError,ConnectionResetError,ConnectionRefusedError) as error:
@@ -423,7 +432,7 @@ class Session:
         ids = lab.restore_prefix(self.lab.read(f"archive-{c['n']}")["prompt"])
         for m in self.lab.models:
             key = data.digest(dict(identity=m,prefix=data.token_hash(ids),format=1))
-            if not (Path(m["slots"])/(key+".json")).is_file():
+            if not client.has_snapshot(Path(m["slots"]),key):
                 return False
         return True
 
@@ -488,7 +497,11 @@ class Session:
                       f"Performance {self.state.get('performance')}",f"Adoption {self.state.get('adoption')}",
                       f"Deferred {self.state.get('deferred',[])}",f"Reason {reason or ''}"])
         (self.path/"report.md").write_text("\n".join(lines)+"\n")
-        print(self.path/"report.json")
+        if records.enabled(self.path):
+            records.pack(self.path)
+            print(records.archive_path(self.path))
+        else:
+            print(self.path/"report.json")
         return EXIT[code]
 
 def interrupted(*_):
@@ -698,6 +711,7 @@ def main(argv=None):
     session.state["profile_definition"] = cfg["profile_overrides"].get(cfg["selected"],environment.PROFILE["config"].get(cfg["selected"]))
     for sig in (signal.SIGINT,signal.SIGTERM):
         signal.signal(sig,interrupted)
+    stack = ExitStack()
     try:
         if args.acceptance and not os.getenv("NANO_FULL_ACCEPTANCE"):
             session.checkpoint(dict(phase="self-test"))
@@ -713,14 +727,20 @@ def main(argv=None):
             runner = simulation.prepare(session)
         else:
             session.checkpoint(dict(phase="preflight, build and inputs"))
-            hw,config = environment.prepare(cfg,root,stages,identity)
+            hw,config = environment.prepare(cfg,root,stages,identity,stack)
+            captures = {}
             session.state["hardware"] = hw
             config["verified_model"] = True
             for key in ("baseline","candidate"):
                 if cfg["mode"]!="quick" or cfg["smoke"]:
                     session.checkpoint(dict(phase="capture",side=key))
                     try:
-                        environment.capture(config[key],root,Path(cfg["archive"]).expanduser())
+                        name = config[key]["capture"]
+                        if name in captures:
+                            config[key].update({k:v for k,v in config["baseline"].items()
+                                                if k in ("capture_index_sha256","capture_files","layer_ids_sha256")})
+                        else:
+                            captures[name] = environment.capture(config[key],root,Path(cfg["archive"]).expanduser(),stack)
                     except Exception as error:
                         if not cfg.get("exhaustive"):
                             raise
@@ -736,6 +756,7 @@ def main(argv=None):
             if config.get("quality_reference"):
                 session.state["models"]["quality_reference"] = config["quality_reference"]
             runner = lab.Lab(config)
+            runner.captures = captures
         session.attach(runner)
         code = session.pipeline()
         if args.acceptance:
@@ -746,7 +767,8 @@ def main(argv=None):
             subprocess.run([sys.executable,str(HERE/"evaluate.py"),"--mock","--config",str(mock)],
                            timeout=cfg["timeout"]["probe"],check=True)
             summary = lab.load(root/"control/mock/status.json")
-            rows = lab.load(Path(summary["report"]))["rows"]
+            with records.unpack(Path(summary["report"]).parent) as folder:
+                rows = lab.load(folder/"report.json")["rows"]
             formal = [r for r in rows if r["level"]==4]
             data.require(summary["mock"] and formal and all(r["status"]=="PASSED" for r in formal),"synthetic L4")
             session.state["synthetic_l4"] = dict(count=len(formal),report=summary["report"],status=summary["status"])
@@ -768,7 +790,10 @@ def main(argv=None):
         return session.finish("INVALID",f"{type(error).__name__}: {error}")
     finally:
         client._progress = None
-        lock.close()
+        try:
+            stack.close()
+        finally:
+            lock.close()
 
 if __name__=="__main__":
     try:

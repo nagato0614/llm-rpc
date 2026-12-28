@@ -3,6 +3,7 @@ import json
 import math
 import sys
 import policy
+import records
 import os
 import shutil
 import socket
@@ -231,16 +232,34 @@ def replay(turns, limit, control, run=complete):
 def slot(action, name):
     return fetch("/slots/0?action="+action,{"filename":name})
 
+def has_snapshot(folder,key):
+    return (folder/(key+".json")).is_file() or records.archive_path(folder/key).is_file()
+
+
 def snapshot(folder, ids, identity, save):
     key = digest(dict(identity=identity,prefix=token_hash(ids),format=1))
     path = folder/(key+".bin")
     meta = folder/(key+".json")
     if save:
-        require(not path.exists() and not meta.exists(),"snapshot exists")
+        require(not path.exists() and not has_snapshot(folder,key),"snapshot exists")
         result = slot("save",path.name)
         require(result["n_saved"]==len(ids),"saved size")
         write(meta,dict(key=key,size=path.stat().st_size,sha256=binary_hash(path)))
+        if records.enabled(folder):
+            records.snapshot(folder,key)
         return result
+    if records.archive_path(folder/key).exists():
+        require(not path.exists() and not meta.exists(),"unexpected snapshot files")
+        with records.unpack(folder/key) as temp:
+            try:
+                shutil.copyfile(temp/path.name,path)
+                return restore_snapshot(path,temp/meta.name,key,ids)
+            finally:
+                path.unlink(missing_ok=True)
+    return restore_snapshot(path,meta,key,ids)
+
+
+def restore_snapshot(path,meta,key,ids):
     require(json.loads(meta.read_text())==dict(key=key,size=path.stat().st_size,sha256=binary_hash(path)),"state mismatch")
     start = time.monotonic()
     result = slot("restore",path.name)

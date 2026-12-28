@@ -1,4 +1,8 @@
 import copy
+import shutil
+import subprocess
+import records
+import client
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,6 +51,47 @@ class FullEvaluation(unittest.TestCase):
         self.assertFalse(session.state["adoption"])
         self.assertTrue(all("result" in r for r in session.rows))
         self.assertTrue(all(r["reference_only"] for r in session.rows if r["level"]==4))
+
+    @unittest.skipUnless(shutil.which("pigz"),"requires pigz")
+    def test_archive_reuse_and_cleanup(self):
+        with patch.object(records,"enabled",return_value=True):
+            store = stages.Store(self.root,"one")
+            def acquire(path):
+                (path/"raw").write_bytes(b"measurements")
+                return {"count":1}
+            _,_,path = store.get("sample",[1],acquire)
+            self.assertTrue(records.archive_path(path).is_file())
+            self.assertFalse(path.exists())
+            with records.unpack(path) as temp:
+                self.assertEqual((temp/"raw").read_bytes(),b"measurements")
+            self.assertFalse(temp.exists())
+            self.assertEqual(store.inspect("sample",[1])[0],"reuse")
+            records.archive_path(path).write_bytes(b"damaged")
+            self.assertEqual(store.inspect("sample",[1])[0],"rerun")
+
+    def test_failed_archive_keeps_original(self):
+        folder = self.root/"raw"
+        folder.mkdir()
+        (folder/"input").write_bytes(b"data")
+        with patch("records.subprocess.run",side_effect=[None,subprocess.CalledProcessError(1,"tar")]):
+            self.assertRaises(subprocess.CalledProcessError,records.pack,folder)
+        self.assertEqual((folder/"input").read_bytes(),b"data")
+        self.assertFalse(records.archive_path(folder).exists())
+
+    @unittest.skipUnless(shutil.which("pigz"),"requires pigz")
+    def test_archived_snapshot(self):
+        def slot(action,name):
+            path = self.root/name
+            if action=="save":
+                path.write_bytes(b"kv")
+                return {"n_saved":2}
+            self.assertEqual(path.read_bytes(),b"kv")
+            return {"n_restored":2,"timings":{"restore_ms":3}}
+        with patch.object(records,"enabled",return_value=True), patch.object(client,"slot",slot):
+            client.snapshot(self.root,[1,2],"A",True)
+            self.assertEqual(client.snapshot(self.root,[1,2],"A",False)["restore_ms"],3)
+            self.assertEqual(list(self.root.glob("*.bin")),[])
+            self.assertEqual(len(list(self.root.glob("*.tar.gz"))),1)
 
     def test_stage_reuse(self):
         store = stages.Store(self.root,"one")
