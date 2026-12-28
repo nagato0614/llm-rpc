@@ -639,6 +639,10 @@ def main(argv=None):
         explain(cfg,policy.stages(cfg))
         return 0
     if args.status:
+        if not args.mock:
+            import storage
+            if storage.volume() and root.is_relative_to(storage.STATE/"nano-eval"):
+                root = storage.ROOT/"standalone"/root.relative_to(storage.STATE/"nano-eval")
         if args.acceptance:
             runs = sorted(root.glob("accept-*/status.json"),key=lambda p:p.stat().st_mtime)
             if runs:
@@ -663,11 +667,18 @@ def main(argv=None):
                         "--working-directory="+str(Path.cwd()),sys.executable,str(Path(__file__).resolve()),
                         *argv,"--foreground"],check=True)
         return 0
+    if not args.mock:
+        import storage
+        if storage.volume() and root.is_relative_to(storage.STATE/"nano-eval"):
+            root = storage.ROOT/"standalone"/root.relative_to(storage.STATE/"nano-eval")
+            cfg["root"] = str(root)
     root.mkdir(parents=True,exist_ok=True,mode=0o700)
     if args.acceptance:
         root = Path(tempfile.mkdtemp(dir=root,prefix="accept-"))
         cfg["root"] = str(root)
         print("Acceptance directory",root,flush=True)
+    if not args.mock:
+        storage.route_evaluation(root,args.acceptance)
     lock = (root/"evaluation.lock").open("a")
     try:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)

@@ -22,6 +22,7 @@ import policy
 import replay
 import reporting
 import stages
+import storage
 import trial
 
 HERE = Path(__file__).resolve().parent
@@ -71,12 +72,21 @@ class Run:
                             decision="未完了")
         self.config = dict(CONFIG)
         if args.force:
-            self.config["root"] = str(self.root/"formal")
+            self.config["root"] = str(storage.prepare_force(self.id) if storage.volume() else self.root/"formal")
         evaluate.replace(self.root/"config.json",self.config)
         self.publish()
 
     def publish(self):
         self.summary["end"] = time.time()
+        mount = storage.volume()
+        if mount:
+            self.summary["path"] = str(self.root.resolve())
+            self.summary["storage"] = str(mount)
+            live = Path(self.config["root"])/"prefill100/status.json"
+            if live.exists():
+                status = lab.load(live)
+                if status.get("settings",{}).get("run_id")==self.id:
+                    evaluate.replace(self.root/"formal-status.json",status)
         evaluate.replace(self.root/"summary.json",self.summary)
         text = reporting.render(lab.load(self.root/"summary.json"))
         path = self.root/"CHAT_REPORT.md"
@@ -172,7 +182,8 @@ class Run:
 
     def isolation(self,row):
         info = lighthouse.verify()
-        marker = lighthouse.isolate(self.root/"probe")
+        folder = storage.runtime_dir() if storage.volume() else self.root/"probe"
+        marker = lighthouse.isolate(folder)
         info["probe"] = data.digest(marker)
         evaluate.replace(self.root/"isolation.json",info)
         return 0
@@ -223,7 +234,7 @@ class Run:
                 row.update(origin=prior["origin"],key=data.digest(prior["files"]),action="reuse",
                            reason="生成上限の計数を再集計、ST参考")
                 return 1
-        result,info,_ = self.store.get("lighthouse",dependencies,lambda path:lighthouse.develop(path,model))
+        result,info,_ = self.store.get("lighthouse",dependencies,lambda path:storage.collect_agent(path,lambda work:lighthouse.develop(work,model)))
         row.update(info)
         self.summary["agent"] = result
         if result.get("limit"):
@@ -279,6 +290,7 @@ def main(argv):
     if args.resume:
         args.full = True
     if args.monitor:
+        storage.validate()
         folder = Path(lab.load(ROOT/"latest.json")["path"])
         print((folder/"CHAT_REPORT.md").read_text())
         summary = lab.load(folder/"summary.json")
@@ -300,6 +312,7 @@ def main(argv):
     ROOT.mkdir(parents=True,exist_ok=True)
     lock = (ROOT/"lock").open("a")
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    storage.validate()
     if args.receive_history:
         archive = json.load(sys.stdin)
         evaluate.replace(ROOT/"history.json",archive["session"])

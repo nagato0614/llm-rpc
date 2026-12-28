@@ -11,6 +11,8 @@ import reporting
 import lighthouse
 import replay
 import trial
+import storage
+import move_results
 import environment
 import data
 import lab
@@ -64,6 +66,37 @@ class FullEvaluation(unittest.TestCase):
         self.assertEqual(store.inspect("sample",[1])[0],"rerun")
         store.force = True
         self.assertEqual(store.inspect("sample",[1])[0],"new")
+
+    def test_migration_checks_before_linking(self):
+        src = self.root/"local"
+        dst = self.root/"external"
+        src.mkdir()
+        dst.mkdir()
+        (src/"result").write_text("good")
+        (dst/"result").write_text("bad")
+        with patch.object(move_results,"ROOT",self.root), patch.object(storage,"volume",return_value=dst):
+            self.assertRaises(ValueError,move_results.transfer,"results",src,dst)
+            self.assertEqual((src/"result").read_text(),"good")
+            (dst/"result").write_text("good")
+            move_results.transfer("results",src,dst)
+            self.assertTrue(src.is_symlink())
+            self.assertEqual((src/"result").read_text(),"good")
+
+    def test_storage_routing(self):
+        mount = self.root/"disk"
+        mount.mkdir()
+        state = self.root/"local"
+        root = state/"nano-acceptance"/"accept-1"
+        root.mkdir(parents=True)
+        with patch.object(storage,"STATE",state), patch.object(storage,"volume",return_value=mount):
+            storage.route_evaluation(root,True)
+            (root/"results/result.json").write_text("data")
+            self.assertEqual((mount/"nano-acceptance/accept-1/results/result.json").read_text(),"data")
+            self.assertFalse((root/"helpers").exists())
+            storage.route_evaluation(root,True)
+            (root/"inputs").unlink()
+            (root/"inputs").mkdir()
+            self.assertRaises(ValueError,storage.route_evaluation,root,True)
 
     def test_git_source_from_launcher_directory(self):
         with patch.object(trial.subprocess,"check_output",return_value=b"source") as command:
