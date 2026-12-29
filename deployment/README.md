@@ -109,9 +109,17 @@ After stopping inference and applying reviewed script updates, use the existing 
 
 When starting a new nano-fast service, start-codex-nano.sh passes NANO_PREDICT=128000 through start-nano-fast.sh to the server's --predict option. This is a per-response default. An explicit API request limit takes precedence. An already running service keeps its launch arguments until a guarded stop and the next start. Standalone linux-baseline.sh retains its 32768 fallback.
 
-## Stable Nano MXFP4 • 2026-12-29
+## Stable Nano MXFP4 • 2026-12-30
 
-The default Linux profile is now **FSM1** (FS with a one-token MTP draft).
+The Linux default is **L2M1**, the unmodified single-bank Layerwise Prefill build with FS and MTP-1. Use `./start-codex-nano.sh` as usual. Batch is 8192, ubatch 32. The dedicated runtime is `profiles/L2M1` and the prompt cache ends in `-L2M1`. The FSM1 files and cache remain available.
+
+The user selected this profile after the [Nano-Short comparison](Nano-Short/results/l2-b8192/README.md). Teacher Forcing still fails. Short prompts can be slower than FSM1. The original Nano-Short v1 registry pins FSM1 and the previous launcher hashes. Its live preflight will reject this changed deployment. Use the saved run for offline comparison.
+
+For installation on the existing Linux host, stage the updated nano-profiles.py and nano-profiles.json alongside the verified profiles/F runtime and Nano-Short e2f8b3eb libraries. Run `python3 nano-profiles.py install L2M1` once. The installer copies and checks the executable, libraries and table so serving is independent of the evaluation directory. Install scripts/linux-baseline.sh under nano-mac-rpc, place the profile script and manifest beside start-nano-fast.sh while idle, and run `python3 nano-profiles.py verify L2M1`. Check the live profile with `./start-codex-nano.sh --status` after starting. To roll back, set only `stable` to `FSM1` in the Linux manifest and start normally after sessions end.
+
+## Previous stable Nano MXFP4 • 2026-12-29
+
+The previous Linux profile was **FSM1** (FS with a one-token MTP draft).
 Start normally on the Mac with `./start-codex-nano.sh`. Leave `NANO_READ_RUN`
 unset. The private evaluation aliases and the normal fastest (D) and legacy
 (A) profiles retain their prior meanings.

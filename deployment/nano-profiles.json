@@ -1,5 +1,5 @@
 {
-  "stable": "FSM1",
+  "stable": "L2M1",
   "fastest": "D",
   "legacy": "A",
   "config": {
@@ -44,6 +44,12 @@
       "ubatch": 32,
       "quality": "FS + MTP-1。8K/512 Decode中央値。長期9試験のMTP-1は正式ST 385/390",
       "history": 55.113776513528386
+    },
+    "L2M1": {
+      "cache": 5120,
+      "ubatch": 32,
+      "batch": 8192,
+      "quality": "未修正単面L2 + FS + MTP-1。Nano-Short v1 26/32、8K Prefill 273.14 / 257.48 tok/s。Teacher Forcing 数値品質FAIL"
     }
   },
   "features": {
@@ -69,7 +75,8 @@
     "D": "C + mask.patch + score.patch",
     "F": "B + Fiddler (1db88fd09, MXFP4 768x4096, CPU n<=5)",
     "FS": "F + NANO_PREFILL_SHORTCUT=1 (bb0b38ec7)",
-    "FSM1": "FS + draft-mtp depth 1 (V3sr Q3Kout-Q2Kexp, split)"
+    "FSM1": "FS + draft-mtp depth 1 (V3sr Q3Kout-Q2Kexp, split)",
+    "L2M1": "FSM1 + single-bank L2 e2f8b3eb, Nano-Short 20261230-042340-587495"
   },
   "artifacts": {
     "fast-runtime/bin/llama-server": "46ad1b0e06afe53964e08c2b7f3affc47f33d24c2ba7fb9b3deb7fec248d201c",
@@ -88,7 +95,9 @@
     "logs/moe-screen-dec27/overlap-mask/libllama.so.1": "48f1debc910c8b912d139cb2c1fa10280c6ea0909cec38db400c4b38ef5ad1bf",
     "logs/moe-screen-dec27/overlap-score/libggml-cuda.so.1": "51e44cbd40fc0e3e94d8639f4b93e78a928ab7876913ba024fe400b550d67f1b",
     "fiddler/libllama.so.1": "9b4683d5be667fa7dbbc54daff512033fa2495c6bc8377541bbc86d12839cb67",
-    "fiddler/table": "6d6415454e2edeb7bae8e426ba4bc99e9c6ad9225ec5d8b83d30cbaad2b1ef24"
+    "fiddler/table": "6d6415454e2edeb7bae8e426ba4bc99e9c6ad9225ec5d8b83d30cbaad2b1ef24",
+    "../nano-short-v1/e2f8b3eb1d314860db3509c6a6c977b164a671c410b29bfc89219eac70405f2e/libllama-server-impl.so": "5beb4cd6b128043b85203b3a4273f83b07d32ba9fcea4a4c14134691df4a145b",
+    "../nano-short-v1/e2f8b3eb1d314860db3509c6a6c977b164a671c410b29bfc89219eac70405f2e/libllama.so.1": "b794f5b5ffbb4057b6b7fc5883d834d2c5d8af6bcb7c43382c223b3c6ba08cc4"
   },
   "build": "13576 aa8f990f1 GNU 11.4.0 Linux x86_64",
   "draft": {

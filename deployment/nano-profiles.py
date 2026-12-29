@@ -24,14 +24,22 @@ def runtime_key(key):
 
 def features(key):
     values = dict(DATA["features"]) if key!="A" else {}
-    if key in ("FS", "FSM1"):
+    if key in ("FS", "FSM1", "L2M1"):
         values["NANO_PREFILL_SHORTCUT"] = "1"
-    if runtime_key(key)=="F":
+    if key == "L2M1":
+        values.update(NANO_LW="1", NANO_LW_GPU="1", LW_FACES="1")
+    if runtime_key(key) in ("F", "L2M1"):
         values.update(GGML_OP_OFFLOAD_MIN_BATCH="33",NANO_FID_TABLE=str(OUT/runtime_key(key)/"table"))
     return values
 
 
 def mapping(key):
+    if key == "L2M1":
+        files = mapping("F")
+        overlay = {Path(p).name: p for p in FILES if p.startswith("../nano-short-v1/")}
+        if set(overlay) != {"libllama.so.1", "libllama-server-impl.so"}:
+            raise SystemExit("Incomplete L2 overlay")
+        return {**files, **overlay}
     key = runtime_key(key)
     files = {}
     for layer in ["fast-runtime/bin", *("logs/moe-screen-dec27/"+x for x in reversed(LAYERS[key]))]:
@@ -59,6 +67,8 @@ def install(key, experiment=None):
         new.mkdir()
         for name,source in mapping(key).items():
             origin = ROOT/source
+            if key == "L2M1" and not source.startswith("../nano-short-v1/"):
+                origin = OUT/"F"/name
             if key=="F" and experiment and source.startswith("fiddler/"):
                 run = Path(experiment)
                 origin = run/"table" if name=="table" else run/"layer-builds"/json.loads(
@@ -68,7 +78,7 @@ def install(key, experiment=None):
         new.rename(dest)
 
 def draft_args(key):
-    if key != "FSM1":
+    if key not in ("FSM1", "L2M1"):
         return []
     model = ROOT.parent / "models" / DATA["draft"]["file"]
     return [
@@ -118,7 +128,7 @@ def verify(key, pid=None):
               ("-c","-np","-t","-tb","-b","-ub","-fa","-ctk","-ctv","--load-mode","--moe-cache-mib",
                "--moe-cache-cpu-share","--host","--port","--alias")}
     expected = {"-c":common["ctx"],"-np":common["slots"],"-t":common["threads"],"-tb":8,
-                "-b":common["batch"],"-ub":settings["ubatch"],
+                "-b":settings.get("batch",common["batch"]),"-ub":settings["ubatch"],
                 "-fa":common["flash"],"-ctk":common["kv"],"-ctv":common["kv"],"--load-mode":common["load"],"--moe-cache-mib":settings["cache"],
                 "--moe-cache-cpu-share":common["share"],"--host":"127.0.0.1","--port":8080,"--alias":"nano-local"}
     model = ROOT.parent/"models"/"NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf"
@@ -127,7 +137,7 @@ def verify(key, pid=None):
     if actual != {k:str(v) for k,v in expected.items()} or not {"--cpu-moe","--no-repack"}<=set(args):
         raise SystemExit("Server arguments differ")
     expected_features = features(key)
-    checked = set(features("FS")) | {"NANO_FID_PROFILE","NANO_FID_JOIN"}
+    checked = set(features("L2M1")) | {"LW_CHECK","NANO_LW_THRESHOLD","NANO_LW_TRACE"} | {"NANO_FID_PROFILE","NANO_FID_JOIN"}
     if {k:env[k] for k in checked if k in env}!=expected_features or "LD_PRELOAD" in env:
         raise SystemExit("Server environment differs")
     loaded = {line.split()[-1] for line in (proc/"maps").read_text().splitlines() if "/" in line}
