@@ -349,7 +349,7 @@ def route_diff():
         cursor+=size
     check(cursor==252 and len(source)==70560,"S coverage")
     results={}
-    for tag in ("G0","Stage0","Clear0","Same","Keep","Restore4","Aligned4","Project5","Compact5","Exact6","Probe6","Pressure7","Carry7","Probe7","Rank8"):
+    for tag in ("G0","Stage0","Clear0","Same","Keep","Restore4","Aligned4","Project5","Compact5","Exact6","Probe6","Pressure7","Carry7","Probe7","Rank8","Mean9"):
         file=W/(tag+"-fixed-256.json")
         if not file.exists():
             continue
@@ -1088,6 +1088,21 @@ if (getenv("L2_RESTORE")) {
     if (!sweep::restore) {
         GGML_ASSERT(faces==1 && !getenv("L2_KEEP"));
         download(g);
+
+        if (sweep::check && getenv("L2_SNAPSHOT")) {
+            auto & q=g.lru;
+            fprintf(stderr,"L2INIT %d %d %d %d %zu\n",q.n_expert,q.n_slots,n_zero,q.n_filled,q.clock.size());
+            for(int i:g.layers) {
+                fprintf(stderr,"L2CLOCK %d %lld %u\n",i,(long long)q.clock[i],layers[i].cpu_acc);
+                for(int e=0;e<q.n_expert;e++) {
+                    int k=q.make_key(i,e);
+                    if(q.last_use[k]>=0 || q.crf[k]!=0)
+                        fprintf(stderr,"L2KEY %d %lld %a\n",k,(long long)q.last_use[k],double(q.crf[k]));
+                }
+            }
+            for(int c=0;c<q.n_class;c++) for(int j=q.head[c];j>=0;j=q.next[j])
+                fprintf(stderr,"L2LIST %d %d %d\n",c,j,q.key_of[j]);
+        }
         shadow.start(g.lru);
         selected_ids.assign(layers.size(),{});
         predicted.assign(layers.size(),{});
@@ -1221,7 +1236,7 @@ if (getenv("L2_SCALE")) {
                 // Keep the experts already above the table cut and add one rank set
                 // of other frequent experts to model additional cache demand.
                 int demand=used;
-                if(getenv("L2_EXTRA") && u==1 && preferred<used) demand+=preferred;
+                if(getenv("L2_EXTRA") && u==1 && preferred<used) demand+=getenv("L2_MEAN") ? (preferred+int(i%2))/2 : preferred;
                 if(preferred<used && ranked.size()>=size_t(demand)){
                     std::partial_sort(ranked.begin(),ranked.begin()+demand,ranked.end(),[&](int x,int y){
                         return policy.counts[x]!=policy.counts[y] ? policy.counts[x]>policy.counts[y] : x<y;
@@ -1312,7 +1327,7 @@ order_bits={"Act3":7,"Sum3":11,"Pair3":31,"Round3":63}
 
 soft_bits={"Soft4":67,"Near4":99,"Fused4":123,"Ref4":251}
 project_bits={"Project5":123,"Compact5":67}
-exact_bits={"Exact6":127,"Probe6":127,"Pressure7":127,"Carry7":127,"Probe7":127,"Rank8":127}
+exact_bits={"Exact6":127,"Probe6":127,"Pressure7":127,"Carry7":127,"Probe7":127,"Rank8":127,"Mean9":127}
 restore_bits={"Restore4":3,"Aligned4":123,**project_bits,**exact_bits}
 order_bits.update(soft_bits)
 order_bits.update(restore_bits)
@@ -1328,6 +1343,7 @@ def scale_test(order=False):
     lib=(W/"control").resolve()
     cuda_build(lib)
     if order=="rank": option={"Rank8":127}
+    if order=="mean": option={"Mean9":127}
     if order=="pressure": option={"Pressure7":127}
     if order=="exact": option={"Exact6":127}
     eligible=[]
@@ -1389,8 +1405,8 @@ def scale_test(order=False):
                     obj=read(file)
                     records.append(dict(mode=candidate,n=n,**{k:v for k,v in obj["metrics"].items() if k not in ("rows","columns")}))
         p.state.update(quality_completed=len(records)-2)
-        p.save(W/("rank-quality.json" if order=="rank" else "pressure-quality.json" if order=="pressure" else "exact-quality.json" if order=="exact" else "project-quality.json" if order=="project" else "soft-quality.json" if order=="soft" else "order-quality.json" if order else "scale-quality.json"),records)
-        with (W/("rank-quality.csv" if order=="rank" else "pressure-quality.csv" if order=="pressure" else "exact-quality.csv" if order=="exact" else "project-quality.csv" if order=="project" else "soft-quality.csv" if order=="soft" else "order-quality.csv" if order else "scale-quality.csv")).open("w") as out:
+        p.save(W/("mean-quality.json" if order=="mean" else "rank-quality.json" if order=="rank" else "pressure-quality.json" if order=="pressure" else "exact-quality.json" if order=="exact" else "project-quality.json" if order=="project" else "soft-quality.json" if order=="soft" else "order-quality.json" if order else "scale-quality.json"),records)
+        with (W/("mean-quality.csv" if order=="mean" else "rank-quality.csv" if order=="rank" else "pressure-quality.csv" if order=="pressure" else "exact-quality.csv" if order=="exact" else "project-quality.csv" if order=="project" else "soft-quality.csv" if order=="soft" else "order-quality.csv" if order else "scale-quality.csv")).open("w") as out:
             writer=csv.DictWriter(out,fieldnames=list(records[0]))
             writer.writeheader()
             writer.writerows(records)
@@ -1529,6 +1545,7 @@ def run(mode, count):
     if scale:
         env.update(LW_FACES="1",L2_SCALE=str(order_bits.get(mode,1 if mode=="Up2" else 3)),LD_PRELOAD=str(W/"separate.so"))
         if mode in ("Probe7","Carry7","Pressure7"): env.update(L2_CARRY="1")
+        if mode=="Mean9": env.update(L2_CARRY="1",L2_PROJECT="1",L2_PRESSURE="1",L2_EXTRA="1",L2_MEAN="1",L2_SNAPSHOT="1")
         if mode=="Rank8": env.update(L2_CARRY="1",L2_PROJECT="1",L2_PRESSURE="1",L2_EXTRA="1")
         if mode=="Pressure7": env.update(L2_PROJECT="1",L2_PRESSURE="1")
         if mode in project_bits or mode in ("Exact6","Carry7"): env.update(L2_PROJECT="1")
@@ -1657,9 +1674,185 @@ def audit():
     report(W,W/"audit")
     p.verify_environment()
 
+simstart=r"""
+#include <bits/stdc++.h>
+using namespace std;
+#define GGML_ASSERT(...) assert((__VA_ARGS__))
+#define GGML_ABORT(...) abort()
+namespace nano_lw { constexpr bool gpu=false; }
+enum {GGML_TYPE_MXFP4=1};
+struct ggml_tensor { int type=GGML_TYPE_MXFP4; int ne[3]={768,4096,512}; };
+#include "fiddler.h"
+struct Removal { int block,by,slot,order,age,group,expert; float score; };
+static vector<Removal> gone;
+static int iteration;
+"""
+simcore=r"""
+int main(){
+    string label;
+    int nl,ne,ns,n_zero,nfilled;
+    cin>>label>>ne>>ns>>n_zero>>nfilled>>nl;
+    assert(label=="L2INIT" && ne==512 && ns==1595 && n_zero==10 && nfilled==ns);
+    moe_cache_lru initial;
+    initial.init(nl,ne,ns);
+    vector<vector<int>> maps(nl,vector<int>(ne,ns));
+    vector<int> ls;
+    int n=0;
+    while(cin>>label && label!="ROWS"){
+        if(label=="L2CLOCK"){
+            int i,carry;cin>>i;cin>>initial.clock[i]>>carry;
+            ls.push_back(i);
+        }else if(label=="L2KEY"){
+            int k;string x;cin>>k;cin>>initial.last_use[k]>>x;initial.crf[k]=stof(x);
+        }else if(label=="L2LIST"){
+            int c,s,k;cin>>c>>s>>k;
+            assert(k>=0 && maps[k/ne][k%ne]==ns);
+            maps[k/ne][k%ne]=s;initial.key_of[s]=k;initial.move(s,c);++n;
+        }else abort();
+    }
+    assert(n==nfilled && ls.size()==28);
+    initial.n_filled=n;
+    int blocks;cin>>blocks;
+    vector<vector<vector<int>>> selected_ids(nl);
+    for(int i:ls) for(int u=0;u<blocks;u++){
+        int layer,count;cin>>layer>>count;
+        assert(layer==i && count>0 && count<=320);
+        vector<int> row(count);
+        for(auto &e:row) cin>>e;
+        selected_ids[i].push_back(row);
+    }
+    assert(cin.good());
+    struct Layer {
+        int n_used=10;
+        ggml_tensor w;
+        vector<ggml_tensor*> experts{&w};
+    };
+    vector<Layer> layers(nl);
+    using Key=tuple<int,int,int>;
+    map<Key,int> roles;
+    map<Key,Removal> actual;
+    map<pair<int,int>,int> real_fills;
+    fid_policy policy;
+    assert(!policy.tables.empty());
+    for(int idx=-1;idx<int(ls.size());idx++){
+        auto a=initial;
+        auto shadow=maps;
+        for(int i:ls)a.slot_map[i]=shadow[i].data();
+        gone.clear();
+        vector<moe_cache_lru::fill> loaded,on_cpu;
+        size_t hits;
+        for(int block=0;block<blocks;block++){
+            iteration=block;
+            size_t u=block+1;
+"""
+simend=r"""
+            for(int j=0;j<int(ls.size());j++){
+                int i=ls[j];
+                bool unknown=idx>=0 && j>idx;
+                if(unknown && u==size_t(blocks))break;
+                int src=unknown?ls[j%(idx+1)]:i;
+                const auto &row=selected_ids[src][block];
+                simulate(i,row,unknown);
+                if(idx<0) real_fills[{block,i}]=gone.size();
+                if(idx>=0 && j!=idx)continue;
+                for(int p=0;p<int(row.size());p++){
+                    int e=row[p], k=a.make_key(i,e);
+                    bool host=a.slot_map[i][e]>=ns;
+                    Key key{block,i,p};
+                    auto removed=[&](){
+                        for(auto it=gone.rbegin();it!=gone.rend();it++)if(it->expert==k)return *it;
+                        return Removal{-1,-1,-1,-1,-1,-1,-1,-1.f};
+                    };
+                    if(idx<0){
+                        roles[key]=host;
+                        if(host)actual[key]=removed();
+                    }else if(host!=roles.at(key)){
+                        Removal ev=host?removed():actual.at(key);
+                        cout<<"DIFF "<<block<<" "<<i<<" "<<p<<" "<<e<<" "<<host<<" "<<gone.size()<<" "<<real_fills.at({block,i})
+                            <<" "<<ev.block<<" "<<ev.by<<" "<<ev.slot<<" "<<ev.order<<" "<<ev.age<<" "<<ev.group<<" "<<ev.score<<"\n";
+                    }
+                }
+            }
+        }
+    }
+}
+"""
+
+def simulator_source(cache,placement):
+    body=cache[cache.index("struct moe_cache_lru {"):cache.index("using llama_moe_cache_scales =")]
+    marker="            const int32_t s = victim(il);"
+    assert body.count(marker)==1
+    body=body.replace(marker,marker+"""
+            int k=key_of[s];
+            assert(k>=0);
+            gone.push_back({iteration,il,s,int(gone.size()+1),int(clock[key_layer(k)]-last_use[k]),
+                            int(list_of[s]),k,crf[k]});""")
+    predictor=placement[placement.index("        auto simulate=["):placement.index("        // Move the virtual cache")]
+    return simstart+body+simcore+predictor+simend
+def simulator_build(dest):
+    import subprocess as sp
+    src=simulator_source((W/"control/llama-moe-cache.cpp").read_text(),placement)
+    cpp=dest/"evictions.cpp"
+    cpp.write_text(src)
+    sp.run(["g++","-O2","-std=c++17","-I",str(H),str(cpp),"-o",str(dest/"evictions")],check=True)
+    return dest/"evictions"
+
+def simulate_evictions():
+    import subprocess as sp,hashlib,tempfile,collections
+    def lines(mode):
+        meta=json.loads((W/f"{mode}-fixed-256.json").read_text())
+        return (W/(meta["session"]+".log")).read_text().splitlines()
+    snap=[x for x in lines("Mean9") if x.startswith(("L2INIT ","L2KEY ","L2LIST ","L2CLOCK "))]
+    assert len([x for x in snap if x.startswith("L2INIT ")])==1
+    assert len([x for x in snap if x.startswith("L2LIST ")])==1595
+    options={"Carry7":[],"Pressure7":["L2_PRESSURE"],"Rank8":["L2_PRESSURE","L2_EXTRA"],
+             "Mean9":["L2_PRESSURE","L2_EXTRA","L2_MEAN"]}
+    results={}
+    with tempfile.TemporaryDirectory(dir=W) as tmp:
+        exe=simulator_build(Path(tmp))
+        for source in options:
+            trace=lines(source)
+            blocks=[]
+            for line in trace:
+                if not line.startswith("L2ROUTE 1 "): continue
+                _,_,layer,count,*data=line.split()
+                assert len(data)==10*int(count)
+                blocks.append(" ".join([layer,str(len(data)),*(item.split(",")[0] for item in data)]))
+            assert len(blocks)==28*7
+            raw="\n".join(snap+["ROWS 7"]+blocks)+"\n"
+            actual=next(x.split() for x in trace if x.startswith("L2RESTORE "))
+            target={int(x.split()[1]):[int(j) for j in x.split()[2:]] for x in trace if x.startswith("L2ERR ")}
+            results[source]={}
+            for method,flags in options.items():
+                env=dict(os.environ,NANO_FID_TABLE=str(W.parent/"profiles/F/table"))
+                for k in options["Mean9"]: env.pop(k,None)
+                env.update({k:"1" for k in flags})
+                log=sp.check_output([exe],input=raw,env=env,text=True)
+                events=[x.split()[1:] for x in log.splitlines()]
+                events.sort(key=lambda x:tuple(map(int,x[:3])))
+                first=list(map(int,events[0][:3])) if events else [-1]*3
+                counts={k:[0,0] for k in target}
+                for e in events: counts[int(e[1])][1-int(e[4])]+=1
+                print(source,method,len(events),first,events[:1],flush=True)
+                if source==method:
+                    assert len(events)==int(actual[4]) and first==list(map(int,actual[6:9])) and target==counts,(actual,counts,target)
+                results[source][method]=dict(differences=len(events),first=events[:1],counts=counts,
+                    inputs=hashlib.sha256(raw.encode()).hexdigest())
+    return dict(first_columns="block layer pair expert predicted_cpu predicted_fills replay_fills evicted_block evicted_by slot eviction_number age class crf".split(),results=results)
+
+
 def main():
     action=sys.argv[1]
-    if action=="rank":
+    if action=="evictions":
+        p.verify_environment()
+        p.state.update(stage="offline replay")
+        outputs=simulate_evictions()
+        p.save(W/"evictions.json",outputs)
+        p.verify_environment()
+    elif action=="mean":
+        scale_test("mean")
+        audit()
+    elif action=="rank":
         scale_test("rank")
         audit()
     elif action=="pressure":

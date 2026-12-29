@@ -382,6 +382,33 @@
     "key": "f4f8595af87b67cac96194de2b24b6df946a69eb4d5198de98bf1e7b048760a5"
   },
   {
+    "mode": "Mean9",
+    "role": "candidate",
+    "kind": "fixed",
+    "n": 256,
+    "k": 128,
+    "kl": 0.001659094748893897,
+    "p99": 0.009335672560995524,
+    "nll": 0.004922306665344161,
+    "ppl_ratio": 1.0049344411184615,
+    "top1": 0.9609375,
+    "top5": 1.0,
+    "max_logits": 1.36357,
+    "max_kl": 0.0146901896499004,
+    "passed": false,
+    "mismatch": [
+      3,
+      16,
+      26,
+      42,
+      65
+    ],
+    "peak_index": 8,
+    "ref_sha256": "3383ec14805f668e422b8e6991b06051a7fd7053870d5ab970522889cfe6575f",
+    "logits_sha256": "22319e52a1ca6f3f025b72528d9cbb5692f5f048315e83bc31b115a628ba4bf4",
+    "key": "6080d83699d9368dc863c26b33cfd975c5f98da5d00ef5ee255f5f678344b2d5"
+  },
+  {
     "mode": "Miss2",
     "role": "candidate",
     "kind": "fixed",
