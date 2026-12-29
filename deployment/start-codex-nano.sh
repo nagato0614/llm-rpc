@@ -12,19 +12,31 @@ while [[ ${1:-} == --kv-reuse || ${1:-} == --fans || ${1:-} == --profile || ${1:
         --kv-reuse:on|--kv-reuse:off) kv_reuse=$2 ;;
         --memory:on|--memory:off) memory=$2 ;;
         --fans:on|--fans:off) fans=$2 ;;
-        --profile:stable|--profile:fastest|--profile:legacy) profile=$2 ;;
+        --profile:stable|--profile:fastest|--profile:legacy|--profile:mtp1|--profile:mtp2) profile=$2 ;;
         *) echo "Invalid option: $1 ${2:-}" >&2; exit 2 ;;
     esac
     shift 2
 done
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo "Usage: $0 [--profile stable|fastest|legacy] [--fans on|off] [--memory on|off] [--kv-reuse on|off] [--status | --list-profiles | --stop] [--check | --list-models | Codex arguments...]"
+    echo "Usage: $0 [--profile stable|fastest|legacy|mtp1|mtp2] [--fans on|off] [--memory on|off] [--kv-reuse on|off] [--status | --list-profiles | --stop] [--check | --list-models | Codex arguments...]"
     echo "新規サーバーの1応答あたりの既定生成上限: $predict tokens"
     echo "--fans on: Linuxの制御可能なファンをセッション中100%に設定（既定off）"
     echo "--memory on|off: メモリーの読み込みと生成をまとめて切り替え（既定off）"
     echo "--kv-reuse on: 実験版の圧縮時KV再利用（500K上限・450K圧縮、品質基準未達、既定off）"
     echo "Example: $0 -C ~/project/my-app"
     exit 0
+fi
+# A private evaluation lease owns its server, prompt cache and lifetime.
+lease_cmd="NANO_PREDICT=$predict bash ~/project/llm/start-nano-fast.sh --profile $profile --lease"
+remote_port=8080
+if [[ -n ${NANO_READ_RUN:-} ]]; then
+    [[ $NANO_READ_RUN =~ ^long-[a-z0-9-]+$ && $profile =~ ^(stable|mtp1|mtp2)$ && $kv_reuse == off ]] || exit 2
+    [[ ${1:-} == exec ]] || exit 2
+    remote_port=19371
+    lease_cmd="cd ~/project/llm/nano-mac-rpc/$NANO_READ_RUN/deployment/nano-eval && exec python3 -u read_lease.py $profile"
+elif [[ $profile == mtp* ]]; then
+    echo "MTP profiles require a private NANO_READ_RUN" >&2
+    exit 2
 fi
 host=toru@192.168.1.13
 ssh_opts=(-i "$HOME/.ssh/id_ed25519_nano_linux" -o IdentitiesOnly=yes -o BatchMode=yes
@@ -81,7 +93,7 @@ if [[ $fans == on ]]; then
 fi
 mkfifo "$dir/lease.in" "$dir/lease.out"
 exec 4<>"$dir/lease.in"
-ssh "${ssh_opts[@]}" -T "$host" "NANO_PREDICT=$predict bash ~/project/llm/start-nano-fast.sh --profile $profile --lease" \
+ssh "${ssh_opts[@]}" -T "$host" "$lease_cmd" \
     <"$dir/lease.in" >"$dir/lease.out" 3>&- 4>&- &
 lease_pid=$!
 ready=no
@@ -92,7 +104,7 @@ done <"$dir/lease.out"
 [[ $ready == yes ]] || exit 1
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 ssh "${ssh_opts[@]}" -M -S "$socket" -fNT -o ExitOnForwardFailure=yes \
-    -L "127.0.0.1:$port:127.0.0.1:8080" "$host" 3>&-
+    -L "127.0.0.1:$port:127.0.0.1:$remote_port" "$host" 3>&-
 if [[ $kv_reuse == on ]]; then
     gateway="$here/nano-rpc/kv-reuse/gateway.py"
     if [[ ! -f $gateway ]]; then gateway="$here/kv-reuse/gateway.py"; fi
