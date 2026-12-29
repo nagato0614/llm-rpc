@@ -5,10 +5,10 @@ from pathlib import Path
 import re, csv, sys
 
 
-def summarize(d):
+def summarize(d, name="l2-original"):
     result = []
     for half, block in enumerate(load(d / "ledger.json")):
-        folder = d / f"{half}-l2-original"
+        folder = d / f"{half}-{name}"
         log = (folder / "server.log").read_text(errors="replace")
         by_request = re.split(r"^LWREQUEST ", log, flags=re.M)[1:]
         assert len(by_request) == len(block)
@@ -25,6 +25,16 @@ def summarize(d):
             assert windows == s.count("LWEND ") == s.count("WRESET ")
             assert len(dma) == len(stats) == windows * 28
             assert all(x[2] == "0" for x in dma)
+            widths = [int(x[0]) for x in value["spans"]]
+            assert (
+                sum(widths) == value["lw"]
+                and sum(int(x[-1]) for x in stats) == windows * 45696 * 2**20
+            )
+            limit = int(s.split()[3])
+            if name == "l2-b8192":
+                assert limit == 8192
+                if q["id"] == "R1":
+                    assert widths == [8156]
             result.append(
                 dict(
                     id=q["id"],
@@ -32,6 +42,8 @@ def summarize(d):
                     lw=value["lw"],
                     normal=value["normal"],
                     windows=windows,
+                    limit=limit,
+                    widths=widths,
                     loads=len(dma),
                     expert_MiB=sum(int(x[-1]) for x in stats) / 2**20,
                     dma_ms=sum(float(x[3]) for x in dma),

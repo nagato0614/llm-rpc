@@ -59,3 +59,16 @@ Linuxで python3 progress.py runs/実行ID を実行すると、完了数、残�
 初回に品質診断記録からLW_CHECKを取り込んだため、転送ごとにGPUの重みを読み戻していた。利用者の指示でP/Sの全記録を照合し、Bだけを2ブロックとも再測定した。初回Bはdiagnostic-lw-checkに保存し、正式比較から除外した。初回も再測定もbatch 256。起動・採点・診断試行を含む累積2867.3秒。初回計測開始後に時間規則が変更された。最初のプロセスは旧上限内で終了し、再測定には累積180分上限を適用した。診断の再実行は不要。
 
 初回使用版では品質診断起動を再現する場合もあるため、実行はrun-nano-short.shから行う。保存された起動記録を読むruntime.pyの後、profiles.pyのeffectiveが速度用環境を確定する。保存済み結果の照合はLinuxの専用領域でpython3 check_reuse.pyを使用する。隔離した一時領域でサーバー起動を禁止し、固定P/Sと同じBの再利用と判定再現を検査する。
+
+## 未修正単面の batch 8192 比較
+
+```sh
+cd ~/project/llm/Nano-Short
+./run-nano-short.sh --candidate l2-b8192
+```
+
+登録済みのP・S・Bの全6ブロックを固定し、欠落・変更があれば推論前に停止する。Cの変更はBの -b 256 を 8192 に置き換えるだけ。実装は llama_n_batch(ctx_tgt) を窓上限に使う。LW_CHECKは環境から除去する。起動ごとに実引数・ライブラリ・テンプレートを確認する。事前検査で登録済み設定と凍結台帳を照合し、生成前に各16問のID列を照合する。既に有効なCが揃っていれば再利用する。
+
+runs/実行ID/ の REPORT.md と CHAT.md は採点と再採点結果、l2-*-transfers.csv/json は各窓の行数と転送、comparison/ は公開可能な4者比較。サーバー終了後に python3 wide.py runs/実行ID だけで既存データを検証・再集計できる。実行IDの兄弟ディレクトリに元の基準が必要。CPUは /proc/stat のホスト全体、RAMは MemTotal−MemAvailable、GPUとVRAMは nvidia-smi のデバイス全体。約0.5秒間隔の標本を生成要求の時間帯で抜き出す。各ブロック全体の集計には起動・終了も含む。時間はサーバーのprompt_ms、predicted_msとクライアント側のストリーム初回イベント・終了時刻を使う。Decodeは各応答の先頭を除外し、全確定数による値も併記する。
+
+[測定結果と4構成の全問比較](results/l2-b8192/README.md)

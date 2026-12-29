@@ -3,6 +3,7 @@
 import copy, shutil
 from runtime import read, save, sha, Path
 
+C = "l2-b8192"
 B = "l2-original"
 switches = {"NANO_LW": "1", "NANO_LW_GPU": "1", "LW_FACES": "1"}
 
@@ -20,6 +21,14 @@ def effective(raw):
             assert all(env[k] == v for k, v in switches.items())
             assert "LD_PRELOAD" not in env
             assert entry["argv"] == spec["stable"]["argv"]
+    if C in spec:
+        expected = copy.deepcopy(spec[B])
+        expected["config"]["batch"] = 8192
+        assert spec[C] == expected
+        argv = spec[C]["argv"]
+        assert argv[argv.index("-b") + 1] == "256"
+        argv[argv.index("-b") + 1] = str(expected["config"]["batch"])
+        print("C: -b 8192 (LW max 8192), -ub 32, FSM1, LW_CHECK absent", flush=True)
     return spec
 
 

@@ -1,5 +1,6 @@
 {
   "plain": {"kind":"upstream","ctx":534528},
   "stable": {"kind":"stable","ctx":534528},
-  "l2-original": {"kind":"layerwise","ctx":534528,"library":"e2f8b3eb1d314860db3509c6a6c977b164a671c410b29bfc89219eac70405f2e"}
+  "l2-original": {"kind":"layerwise","ctx":534528,"library":"e2f8b3eb1d314860db3509c6a6c977b164a671c410b29bfc89219eac70405f2e"},
+  "l2-b8192": {"batch":8192,"kind":"layerwise","ctx":534528,"library":"e2f8b3eb1d314860db3509c6a6c977b164a671c410b29bfc89219eac70405f2e"}
 }

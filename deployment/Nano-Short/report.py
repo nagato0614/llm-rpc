@@ -203,8 +203,11 @@ def render(d, bank, names, elapsed, tests, restored):
         )
     md += ["", "## LW実行の内訳", ""]
     for label, selection in [
-        ("実行", [v for v in valid if v.get("lw")]),
-        ("未実行", [v for v in valid if v.get("lw") == 0]),
+        ("実行", [v for v in valid if v["profile"] == names[-1] and v.get("lw")]),
+        (
+            "未実行",
+            [v for v in valid if v["profile"] == names[-1] and v.get("lw") == 0],
+        ),
         (
             "不明",
             [v for v in valid if v["profile"] == names[-1] and v.get("lw") is None],
@@ -214,7 +217,7 @@ def render(d, bank, names, elapsed, tests, restored):
             f"- {label} {len(selection)}問　" + ", ".join(v["id"] for v in selection)
         )
     ps = {}
-    for a, b in [(names[0], names[1]), (names[1], names[2]), (names[0], names[2])]:
+    for a, b in [(names[0], names[1])] + [(a, names[-1]) for a in names[:-1]]:
         for lw in ([False, True] if b == names[-1] else [False]):
             groups = pairs(rows, a, b, lw)
             title = a + " 対 " + b + (" LW実行のみ" if lw else " 共通有効")
@@ -250,25 +253,31 @@ def render(d, bank, names, elapsed, tests, restored):
     ]
     gates = dict(
         speed_path=all(
-            "LW_CHECK" not in read(p)["env"]
-            for p in d.glob("[01]-l2-original/launch.json")
+            "LW_CHECK" not in read(p)["env"] for p in d.glob("[01]-l2-*/launch.json")
         ),
-        templates=len(templates) == 6 and len(set(templates)) == 1,
+        templates=len(templates) == 2 * len(names) and len(set(templates)) == 1,
         full=len(valid) == expected,
         time=0 < elapsed <= limit(d),
         measurements=not issues
-        and len(res) == 6
+        and len(res) == 2 * len(names)
         and all(r["peak"] > 0 and not r["oom"] for r in res),
         tests=tests,
         replay=replay,
         restored=restored,
         known_routes=all(
-            v.get("lw") is not None for v in valid if v["profile"] == "l2-original"
+            v.get("lw") is not None for v in valid if v["profile"].startswith("l2-")
         ),
         identity=all(
             (d / f"{h}-{a}" / "complete.json").exists() for h in range(2) for a in names
         ),
     )
+    if names[-1] == "l2-b8192" and gates["full"] and gates["identity"]:
+        from transfers import summarize
+
+        for name in names[2:]:
+            data = summarize(d, name)
+            csvfile(d / (name + "-transfers.csv"), data)
+            save(d / (name + "-transfers.json"), data)
     decision = (
         "登録条件を満たす"
         if baseline and limit(d) == INITIAL and all(gates.values())

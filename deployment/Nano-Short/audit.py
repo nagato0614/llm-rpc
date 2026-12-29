@@ -26,7 +26,21 @@ def inspect(d):
     assert freeze["ledger"] == filehash(d / "ledger.json")
     assert freeze["grader"] == filehash(d / "grade.py")
     assert meta["protocol"] == filehash(d / "runtime.py")
-    assert meta["names"] == ["plain", "stable", "l2-original"]
+    candidate = "l2-b8192"
+    wide = candidate in meta["names"]
+    assert meta["names"] == ["plain", "stable", "l2-original"] + (
+        [candidate] if wide else []
+    )
+    if wide:
+        ref = load(Path(__file__).parent / "references.json")
+        assert meta["reference"] == ref and ref["ledger"] == freeze["ledger"]
+        assert ref["grader"] == freeze["grader"] and ref["protocol"] == meta["protocol"]
+        import copy
+
+        expected = copy.deepcopy(meta["spec"]["l2-original"])
+        expected["argv"][expected["argv"].index("-b") + 1] = "8192"
+        expected["config"]["batch"] = 8192
+        assert meta["spec"][candidate] == expected
     assert meta["order"] == [meta["names"], meta["names"][::-1]]
     assert len(set(q["id"] for b in ledger for q in b)) == 32
     assert [len(b) for b in ledger] == [16, 16]
@@ -71,7 +85,13 @@ def inspect(d):
                 identity=expected, manifest=filehash(folder / "complete.json")
             )
             launch = load(folder / "launch.json")
-            assert not (folder / "reuse.txt").exists()
+            if wide and name != candidate:
+                assert signatures[folder.name] == ref["blocks"][folder.name]
+                assert (
+                    Path((folder / "reuse.txt").read_text()).parent.name == ref["run"]
+                )
+            elif not wide:
+                assert not (folder / "reuse.txt").exists()
             assert "LW_CHECK" not in launch["env"] and "LD_PRELOAD" not in launch["env"]
             pids.add(launch["pid"])
             templates.add(filehash(folder / "template.json"))
@@ -93,7 +113,7 @@ def inspect(d):
                 "-t": "8",
                 "-tb": "8",
                 "-c": "534528",
-                "-b": "256",
+                "-b": "8192" if name == candidate else "256",
                 "-ub": "32",
                 "-ctk": "q8_0",
                 "-ctv": "q8_0",
@@ -109,7 +129,8 @@ def inspect(d):
             resource = load(folder / "resource.json")
             assert len(samples) > 1 and resource["peak"] == max(x[1] for x in samples)
             assert resource["oom"] == 0
-            resources.append(resource)
+            if not (folder / "reuse.txt").exists():
+                resources.append(resource)
             log = (folder / "server.log").read_text(errors="replace")
             assert "truncated = 1" not in log
             chain = []
@@ -139,7 +160,7 @@ def inspect(d):
                 t = row["timings"]
                 assert t["cache_n"] == 0 and t["prompt_n"] == len(q["ids"])
                 assert 0 < t["predicted_n"] <= q["cap"]
-                if name == "l2-original":
+                if name in ("l2-original", candidate):
                     assert (
                         row["lw"] is not None
                         and row["lw"] + row["normal"] == t["prompt_n"]
@@ -167,12 +188,16 @@ def inspect(d):
             assert len(stamp["history"]) == 16
             assert all(filehash(diagnostic / k) == v for k, v in stamp["files"].items())
             assert load(diagnostic / "launch.json")["env"]["LW_CHECK"] == "1"
-    assert len(pids) == len(cache) == 6 and len(templates) == 1
+    assert len(pids) == len(cache) == 2 * len(meta["names"]) and len(templates) == 1
+    if wide:
+        assert sorted(templates) == ref["templates"]
     summary = load(d / "summary.json")
     end = load(d / "end.json")
     assert end["restored"] and not end["snapshot"]["server"]
-    assert summary["count"] == 96 and all(summary["gates"].values())
-    assert 0 < end["elapsed"] <= 10800
+    assert summary["count"] == 32 * len(meta["names"]) and all(
+        summary["gates"].values()
+    )
+    assert 0 < end["elapsed"] <= (1800 if wide else 10800)
     assert sum(r["seconds"] for r in resources) <= end["elapsed"] + 1
     return dict(
         run=d.name,

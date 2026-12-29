@@ -167,6 +167,31 @@ class Management(unittest.TestCase):
         self.assertEqual(spec["l2-original"]["env"], switches)
         self.assertEqual(raw["l2-original"]["env"]["LW_CHECK"], "1")
 
+    def test_wide_profile(self):
+        from profiles import B, C, effective, switches
+        from copy import deepcopy
+
+        argv = ["-b", "256", "-ub", "32"]
+        raw = {
+            "stable": dict(config=dict(kind="stable"), argv=argv),
+            B: dict(
+                config=dict(kind="layerwise"),
+                argv=list(argv),
+                env=dict(switches, LW_CHECK="1"),
+            ),
+        }
+        raw[C] = deepcopy(raw[B])
+        raw[C]["config"]["batch"] = 8192
+        result = effective(raw)
+        self.assertEqual(result[C]["argv"], ["-b", "8192", "-ub", "32"])
+        self.assertEqual(result[B]["argv"], argv)
+        self.assertEqual(result[C]["env"], switches)
+        raw[C]["env"]["LW_FACES"] = "2"
+        with self.assertRaises(AssertionError):
+            effective(raw)
+        good = "LWREQUEST 8192 0 1 8192\nLWBEGIN 8156 0 40\nLWEND 8156"
+        self.assertEqual(main.route(good, 8192)["normal"], 36)
+
     def test_pairs(self):
         rows = {
             str(i): dict(S={"status": s}, B={"status": b, "lw": i})

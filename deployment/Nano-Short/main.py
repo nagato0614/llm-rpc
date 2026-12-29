@@ -1,4 +1,4 @@
-from profiles import effective, separate_diagnostic
+from profiles import B, C, effective, separate_diagnostic
 from policy import INITIAL, REGRESSION, limit, reserve, Reserved
 import argparse, fcntl, traceback, shutil, datetime, uuid
 from runtime import *
@@ -105,25 +105,57 @@ def monitor(folder):
     done = threading.Event()
     t = time.monotonic()
 
+    observations = []
+    intervals = {}
+
+    def ticks():
+        cpu = list(
+            map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9])
+        )
+        return sum(cpu), sum(cpu[3:5])
+
     def sample():
+        last, idle = ticks()
         while not done.is_set():
-            v = int(
+            v, gpu = map(
+                int,
                 run(
                     "nvidia-smi",
-                    "--query-gpu=memory.used",
+                    "--query-gpu=memory.used,utilization.gpu",
                     "--format=csv,noheader,nounits",
+                ).split(","),
+            )
+            now, rest = ticks()
+            ram = dict(
+                re.findall(
+                    r"^(MemTotal|MemAvailable):\s+(\d+)",
+                    Path("/proc/meminfo").read_text(),
+                    re.M,
                 )
             )
+            observations.append(
+                dict(
+                    t=time.monotonic(),
+                    gpu=gpu,
+                    cpu=100 * (1 - (rest - idle) / max(1, now - last)),
+                    ram=(int(ram["MemTotal"]) - int(ram["MemAvailable"])) / 1024,
+                    vram=v,
+                    swap=mem()[0],
+                    oom=mem()[1],
+                )
+            )
+            last, idle = now, rest
             samples.append([round(time.monotonic() - t, 3), v, mem()[0]])
             done.wait(0.5)
 
     worker = threading.Thread(target=sample, daemon=True)
     worker.start()
     try:
-        yield
+        yield intervals
     finally:
         done.set()
         worker.join(3)
+        save(folder / "usage.json", dict(samples=observations, intervals=intervals))
         save(folder / "samples.json", samples)
         save(
             folder / "resource.json",
@@ -258,6 +290,9 @@ def execute(args):
         assert len(names) == len(set(names)) == 3 and all(
             re.fullmatch("[a-zA-Z0-9-]+", a) for a in names
         )
+        if args.candidate == C:
+            assert names[:2] == ["plain", "stable"]
+            names.insert(2, B)
         d.mkdir()
     frozen = d / "ledger.json"
     if args.regrade:
@@ -265,6 +300,13 @@ def execute(args):
         render(d, read(frozen), names, spent(d), True, read(d / "end.json")["restored"])
         return
     registry = read("references.json") if Path("references.json").exists() else None
+    if C in names:
+        assert names == ["plain", "stable", B, C] and registry
+        assert registry["run"] == "20261230-032838-87d1c8"
+        assert registry["protocol"] == sha("runtime.py") and registry["grader"] == sha(
+            "grade.py"
+        )
+        assert digest(bank) == read(runs / registry["run"] / "meta.json")["bank"]
     spec = effective(specs(names))
     if args.resume:
         assert meta["protocol"] == sha("runtime.py")
@@ -287,6 +329,9 @@ def execute(args):
         )
         save(d / "meta.json", meta)
         for file in [
+            "audit.py",
+            "wide.py",
+            "transfers.py",
             "profiles.json",
             "profiles.py",
             "grade.py",
@@ -312,7 +357,7 @@ def execute(args):
             for f in ["ledger.json", "freeze.json"]:
                 shutil.copy2(source / f, d / f)
         assert sha(frozen) == registry["ledger"]
-        for name in names[:2]:
+        for name in names[:-1]:
             for h, block in enumerate(read(frozen)):
                 key = identity(spec[name], block)
                 dest = d / f"{h}-{name}"
@@ -371,7 +416,7 @@ def execute(args):
                         ), folder
                         print("verified preserved", folder, flush=True)
                         continue
-                    if limit(d) == REGRESSION and name in names[:2]:
+                    if limit(d) == REGRESSION and name in names[:-1]:
                         print("pinned reference", folder, flush=True)
                         continue
                     if (
@@ -408,9 +453,28 @@ def execute(args):
                         )
                     folder.mkdir()
                     try:
-                        with reserve(d, half, name), monitor(folder), launch(
-                            s, folder
-                        ) as log:
+                        with reserve(d, half, name), monitor(
+                            folder
+                        ) as intervals, launch(s, folder) as log:
+                            if name == C:
+                                assert (
+                                    sha(folder / "template.json")
+                                    in registry["templates"]
+                                )
+                                actual = read(folder / "launch.json")
+                                assert (
+                                    actual["speculative"]
+                                    and "LW_CHECK" not in actual["env"]
+                                )
+                                for flag, val in [
+                                    ("-b", "8192"),
+                                    ("-ub", "32"),
+                                    ("--spec-draft-n-max", "1"),
+                                ]:
+                                    assert (
+                                        actual["argv"][actual["argv"].index(flag) + 1]
+                                        == val
+                                    )
                             if not frozen.exists():
                                 bank = freeze(read("bank.json"))
                                 save(frozen, bank)
@@ -439,7 +503,9 @@ def execute(args):
                                 ] == len(current), (q["id"], len(current), count)
                                 assert len(current) + q["cap"] <= s["config"]["ctx"]
                             for q in block:
+                                begin = time.monotonic()
                                 row = generate(q, folder, log, s["config"]["kind"])
+                                intervals[q["id"]] = [begin, time.monotonic()]
                                 print(
                                     name,
                                     half,
@@ -475,8 +541,12 @@ def execute(args):
             save(d / "summary.json", summary)
         elif frozen.exists():
             render(d, bank, names, spent(d), False, free(after))
-    if failures:
+    if failures or (C in names and not (d / "summary.json").exists()):
         sys.exit(1)
+    if C in names:
+        from wide import publish
+
+        publish(d, d / "comparison")
 
 
 if __name__ == "__main__":
