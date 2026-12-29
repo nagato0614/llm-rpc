@@ -10,6 +10,12 @@ MOE_CACHE_MIB="${NANO_MOE_CACHE_MIB:-4096}"
 CPU_SHARE="${NANO_MOE_CPU_SHARE:-0.5}"
 PROMPT_CACHE="${NANO_PROMPT_CACHE_DIR:-$ROOT/cache/baseline-prompts-$CTX}"
 mkdir -p "$PROMPT_CACHE" "$ROOT/logs"
+draft=()
+if [[ ${NANO_PROFILE_KEY:-} == FSM1 ]]; then
+    args=$(python3 "$PROJECT/nano-profiles.py" draft-args FSM1)
+    [[ -n $args ]] || exit 1
+    mapfile -t draft <<< "$args"
+fi
 exec "${NANO_SERVER_BIN:-$PROJECT/llama.cpp/build-cuda/bin/llama-server}" \
   -m "$PROJECT/models/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf" \
   --mmproj "$PROJECT/models/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf" --no-mmproj-offload \
@@ -18,4 +24,4 @@ exec "${NANO_SERVER_BIN:-$PROJECT/llama.cpp/build-cuda/bin/llama-server}" \
   --load-mode "$LOAD_MODE" --reasoning-effort low --predict "${NANO_PREDICT:-32768}" \
   --cache-ram 1024 --cache-disk "$PROMPT_CACHE" --cache-disk-max-size 4096 \
   --fit off -ngl 99 --cpu-moe --no-repack --moe-cache-mib "$MOE_CACHE_MIB" --moe-cache-cpu-share "$CPU_SHARE" \
-  --metrics
+  --metrics "${draft[@]}"

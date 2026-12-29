@@ -10,7 +10,9 @@ class FiddlerTests(unittest.TestCase):
     def test_stable_shortcut(self):
         profiles = runpy.run_path(str(Path(__file__).resolve().parents[1]/"nano-profiles.py"))
         data = profiles["DATA"]
-        self.assertEqual([data[k] for k in ("stable","fastest","legacy")],["FS","D","A"])
+        self.assertEqual([data[k] for k in ("stable","fastest","legacy")],["FSM1","D","A"])
+        self.assertEqual(profiles["mapping"]("FSM1"), profiles["mapping"]("FS"))
+        self.assertEqual(profiles["features"]("FSM1"), profiles["features"]("FS"))
         self.assertEqual(profiles["mapping"]("FS"),profiles["mapping"]("F"))
         features = profiles["features"]
         self.assertEqual(features("FS"),dict(features("F"),NANO_PREFILL_SHORTCUT="1"))
@@ -19,6 +21,23 @@ class FiddlerTests(unittest.TestCase):
         self.assertEqual(features("FS")["NANO_SHORTCUT"],"shared")
         self.assertEqual(features("FS")["GGML_OP_OFFLOAD_MIN_BATCH"],"33")
         self.assertEqual([data["config"]["FS"][k] for k in ("cache","ubatch")],[5120,32])
+
+    def test_mtp1(self):
+        profiles = runpy.run_path(str(Path(__file__).resolve().parents[1]/"nano-profiles.py"))
+        draft = profiles["draft_args"]
+        verify = profiles["verify_speculation"]
+        for key in ("A", "B", "C", "D", "F", "FS"):
+            self.assertEqual(draft(key), [])
+            verify(key, [], [{"speculative": False}])
+        args = draft("FSM1")
+        self.assertEqual(args[args.index("--spec-draft-n-max")+1], "1")
+        verify("FSM1", args, [{"speculative": True}])
+        with self.assertRaises(SystemExit):
+            verify("FSM1", args, [{"speculative": False}])
+        with self.assertRaises(SystemExit):
+            verify("FSM1", [], [{"speculative": True}])
+        with self.assertRaises(SystemExit):
+            verify("FS", args, [{"speculative": True}])
 
     def test_intervals(self):
         cpu=[(10,30),(20,40)]

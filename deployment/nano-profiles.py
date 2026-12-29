@@ -17,14 +17,14 @@ LAYERS = {"A": [], "B": ["overlap-libs","trial2"], "C": ["overlap-libs","trial2"
 LAYERS["F"] = LAYERS["B"]
 
 
-# FS uses the verified F binaries and table, with a separate service and prompt cache key.
+# FS and FSM1 use the verified F binaries and table, with a separate service and prompt cache key.
 def runtime_key(key):
-    return "F" if key=="FS" else key
+    return "F" if key in ("FS", "FSM1") else key
 
 
 def features(key):
     values = dict(DATA["features"]) if key!="A" else {}
-    if key=="FS":
+    if key in ("FS", "FSM1"):
         values["NANO_PREFILL_SHORTCUT"] = "1"
     if runtime_key(key)=="F":
         values.update(GGML_OP_OFFLOAD_MIN_BATCH="33",NANO_FID_TABLE=str(OUT/runtime_key(key)/"table"))
@@ -67,7 +67,42 @@ def install(key, experiment=None):
             check(new/name,source)
         new.rename(dest)
 
+def draft_args(key):
+    if key != "FSM1":
+        return []
+    model = ROOT.parent / "models" / DATA["draft"]["file"]
+    return [
+        "--spec-type", "draft-mtp", "-md", str(model), "--spec-draft-n-max", "1",
+        "-ctkd", "q8_0", "-ctvd", "q8_0", "-ngld", "99", "-td", "8",
+        "-cmoed", "-otd", "token_embd.*=CPU",
+    ]
+
+
+def verify_draft(key):
+    if not draft_args(key):
+        return
+    model = ROOT.parent / "models" / DATA["draft"]["file"]
+    digest = hashlib.sha256()
+    with model.open("rb") as stream:
+        for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            digest.update(block)
+    if digest.hexdigest() != DATA["draft"]["sha256"]:
+        raise SystemExit("Draft SHA-256 mismatch: " + str(model))
+
+
+def verify_speculation(key, args, slots):
+    expected = draft_args(key)
+    if expected:
+        if args[-len(expected):] != expected or any(args.count(flag) != 1 for flag in expected if flag.startswith("-")):
+            raise SystemExit("Unexpected MTP arguments")
+    elif "--spec-type" in args or "-md" in args:
+        raise SystemExit("Unexpected draft model")
+    if len(slots) != 1 or slots[0].get("speculative") is not bool(expected):
+        raise SystemExit("Unexpected speculative slot state")
+
+
 def verify(key, pid=None):
+    verify_draft(key)
     runtime = BASE if key=="A" else OUT/runtime_key(key)
     files = mapping(key)
     for name,source in files.items():
@@ -104,6 +139,13 @@ def verify(key, pid=None):
         ids = [item["id"] for item in json.load(response)["data"]]
     if ids!=["nano-local"]:
         raise SystemExit("Unexpected model ID")
+    with api.open("http://127.0.0.1:8080/slots",timeout=5) as response:
+        verify_speculation(key, args[:-1], json.load(response))
+    if draft_args(key):
+        expected_cache = ROOT / "cache" / f"fast-prompts-{common['ctx']}-{key}"
+        if Path(args[args.index("--cache-disk")+1]) != expected_cache:
+            raise SystemExit("Unexpected MTP prompt cache")
+        print("verified MTP-1", draft_args(key))
     print("pid",pid,"model",ids[0],Path(args[args.index("-m")+1]).name)
     print("verified",actual,expected_features)
     print("build",DATA["build"],DATA["sources"][key],{name:FILES[path][:12] for name,path in files.items()})
@@ -120,6 +162,9 @@ def main():
         install(key,*sys.argv[3:])
     elif mode=="verify":
         verify(key,*sys.argv[3:])
+    elif mode=="draft-args":
+        for arg in draft_args(key):
+            print(arg)
     elif mode=="features":
         for name,value in features(key).items():
             print("--setenv="+name+"="+value)

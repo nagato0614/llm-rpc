@@ -106,3 +106,34 @@ After stopping inference and applying reviewed script updates, use the existing 
 ### Response budget for Codex Nano
 
 When starting a new nano-fast service, start-codex-nano.sh passes NANO_PREDICT=128000 through start-nano-fast.sh to the server's --predict option. This is a per-response default. An explicit API request limit takes precedence. An already running service keeps its launch arguments until a guarded stop and the next start. Standalone linux-baseline.sh retains its 32768 fallback.
+
+## Stable Nano MXFP4 • 2026-12-29
+
+The default Linux profile is now **FSM1** (FS with a one-token MTP draft).
+Start normally on the Mac with `./start-codex-nano.sh`. Leave `NANO_READ_RUN`
+unset. The private evaluation aliases and the normal fastest (D) and legacy
+(A) profiles retain their prior meanings.
+
+FSM1 uses the existing verified profiles/F runtime, Fiddler table, FS environment,
+534528 context, q8_0 KV, 5120 MiB MoE cache, batch 256, ubatch 32 and 8 threads.
+Draft experts and token embeddings are on CPU. The draft has q8_0 KV, 8 threads
+and a maximum speculative length of one. Its dedicated prompt cache ends in
+`-FSM1`. The former FS cache remains intact.
+
+For a machine with working FS, place the pinned
+[Q3Kout-Q2Kexp draft](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/cbb77b6a5145d6a31ec83287959a80e77e0c676d/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf)
+in ~/project/llm/models/ with its original filename. Verify against the draft
+SHA-256 in nano-profiles.json. With the service idle, install scripts/linux-baseline.sh
+in ~/project/llm/nano-mac-rpc/, then nano-profiles.py and finally nano-profiles.json
+beside the Linux start-nano-fast.sh. The manifest selects the default.
+Use `python3 nano-profiles.py verify FSM1` on Linux, then
+`./start-codex-nano.sh --check` and `./start-codex-nano.sh --status` on Mac.
+Check profile=FSM1, verified MTP-1, and the loaded runtime. A missing or mismatched
+draft must fail validation. To roll back, set only the manifest's stable key to
+FS and start normally once sessions have ended.
+
+Selection was requested following the [fixed-input evaluation](nano-eval/MTP-FS.md)
+and the long-read comparison. MTP-1 reached 55.11 tok/s median in fixed 8192/512
+and 47.54 tok/s weighted Decode across development tasks. All three tasks ended
+naturally. Application tests passed 385 of 390, with five failures in the
+generated lighthouse game's save handling. This is not a 390/390 qualification.

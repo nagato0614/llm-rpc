@@ -1,5 +1,5 @@
 {
-  "stable": "FS",
+  "stable": "FSM1",
   "fastest": "D",
   "legacy": "A",
   "config": {
@@ -38,6 +38,12 @@
       "ubatch": 32,
       "quality": "Fiddler + Prefill Shortcut。F比8K/256位置の簡易基準内。8K/512 Prefill中央値114.58、Decode中央値",
       "history": 42.01179783363821
+    },
+    "FSM1": {
+      "cache": 5120,
+      "ubatch": 32,
+      "quality": "FS + MTP-1。8K/512 Decode中央値。長期9試験のMTP-1は正式ST 385/390",
+      "history": 55.113776513528386
     }
   },
   "features": {
@@ -62,7 +68,8 @@
     "C": "f6dff0c69 + trial2-vs-main.patch",
     "D": "C + mask.patch + score.patch",
     "F": "B + Fiddler (1db88fd09, MXFP4 768x4096, CPU n<=5)",
-    "FS": "F + NANO_PREFILL_SHORTCUT=1 (bb0b38ec7)"
+    "FS": "F + NANO_PREFILL_SHORTCUT=1 (bb0b38ec7)",
+    "FSM1": "FS + draft-mtp depth 1 (V3sr Q3Kout-Q2Kexp, split)"
   },
   "artifacts": {
     "fast-runtime/bin/llama-server": "46ad1b0e06afe53964e08c2b7f3affc47f33d24c2ba7fb9b3deb7fec248d201c",
@@ -83,5 +90,9 @@
     "fiddler/libllama.so.1": "9b4683d5be667fa7dbbc54daff512033fa2495c6bc8377541bbc86d12839cb67",
     "fiddler/table": "6d6415454e2edeb7bae8e426ba4bc99e9c6ad9225ec5d8b83d30cbaad2b1ef24"
   },
-  "build": "13576 aa8f990f1 GNU 11.4.0 Linux x86_64"
+  "build": "13576 aa8f990f1 GNU 11.4.0 Linux x86_64",
+  "draft": {
+    "file": "mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf",
+    "sha256": "62d56f8c3599cdc8299c33f05ce162053ca425027100b1edefb8ef8080f9069e"
+  }
 }
