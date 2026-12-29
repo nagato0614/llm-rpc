@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="440" viewBox="0 0 1120 440">
+<rect width="1120" height="440" fill="#f8fafc"/><g font-family="sans-serif" fill="#16324d" font-size="14">
+<text x="32" y="39" text-anchor="start" font-size="22" fill="#16324d">入力長と処理時間</text>
+<text x="78" y="80" text-anchor="start" font-size="17" fill="#16324d">Prefill  (tok/s)</text>
+<text x="78.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">256</text>
+<text x="167.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">512</text>
+<text x="256.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">1024</text>
+<text x="345.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">2048</text>
+<text x="434.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">4096</text>
+<text x="523.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">8192</text>
+<text x="66" y="358.0" text-anchor="end" font-size="12" fill="#16324d">0</text>
+<path d="M78 354.0h445" stroke="#cad6e2"/>
+<text x="66" y="320.6666666666667" text-anchor="end" font-size="12" fill="#16324d">20</text>
+<path d="M78 316.6666666666667h445" stroke="#cad6e2"/>
+<text x="66" y="283.33333333333337" text-anchor="end" font-size="12" fill="#16324d">40</text>
+<path d="M78 279.33333333333337h445" stroke="#cad6e2"/>
+<text x="66" y="246.0" text-anchor="end" font-size="12" fill="#16324d">60</text>
+<path d="M78 242.0h445" stroke="#cad6e2"/>
+<text x="66" y="208.66666666666669" text-anchor="end" font-size="12" fill="#16324d">80</text>
+<path d="M78 204.66666666666669h445" stroke="#cad6e2"/>
+<text x="66" y="171.33333333333331" text-anchor="end" font-size="12" fill="#16324d">100</text>
+<path d="M78 167.33333333333331h445" stroke="#cad6e2"/>
+<text x="66" y="134.0" text-anchor="end" font-size="12" fill="#16324d">120</text>
+<path d="M78 130.0h445" stroke="#cad6e2"/>
+<text x="78" y="110" text-anchor="start" font-size="13" fill="#526277">S</text>
+<polyline points="78.0,200.0 167.0,189.6 256.0,182.9 345.0,180.7 434.0,177.7 523.0,173.5" stroke="#526277" stroke-width="3" fill="none"/>
+<circle cx="78.0" cy="200.0" r="4" fill="#526277"/>
+<circle cx="167.0" cy="189.6" r="4" fill="#526277"/>
+<circle cx="256.0" cy="182.9" r="4" fill="#526277"/>
+<circle cx="345.0" cy="180.7" r="4" fill="#526277"/>
+<circle cx="434.0" cy="177.7" r="4" fill="#526277"/>
+<circle cx="523.0" cy="173.5" r="4" fill="#526277"/>
+<text x="222" y="110" text-anchor="start" font-size="13" fill="#007e79">G256</text>
+<polyline points="78.0,149.6 167.0,155.8 256.0,156.9 345.0,154.8 434.0,155.2 523.0,148.6" stroke="#007e79" stroke-width="3" fill="none"/>
+<circle cx="78.0" cy="149.6" r="4" fill="#007e79"/>
+<circle cx="167.0" cy="155.8" r="4" fill="#007e79"/>
+<circle cx="256.0" cy="156.9" r="4" fill="#007e79"/>
+<circle cx="345.0" cy="154.8" r="4" fill="#007e79"/>
+<circle cx="434.0" cy="155.2" r="4" fill="#007e79"/>
+<circle cx="523.0" cy="148.6" r="4" fill="#007e79"/>
+<text x="366" y="110" text-anchor="start" font-size="13" fill="#b94a37">F256</text>
+<polyline points="78.0,211.2 167.0,207.9 256.0,203.1 345.0,199.4 434.0,196.9 523.0,193.7" stroke="#b94a37" stroke-width="3" fill="none"/>
+<circle cx="78.0" cy="211.2" r="4" fill="#b94a37"/>
+<circle cx="167.0" cy="207.9" r="4" fill="#b94a37"/>
+<circle cx="256.0" cy="203.1" r="4" fill="#b94a37"/>
+<circle cx="345.0" cy="199.4" r="4" fill="#b94a37"/>
+<circle cx="434.0" cy="196.9" r="4" fill="#b94a37"/>
+<circle cx="523.0" cy="193.7" r="4" fill="#b94a37"/>
+<text x="623" y="80" text-anchor="start" font-size="17" fill="#16324d">TTFT  (s)</text>
+<text x="623.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">256</text>
+<text x="712.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">512</text>
+<text x="801.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">1024</text>
+<text x="890.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">2048</text>
+<text x="979.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">4096</text>
+<text x="1068.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">8192</text>
+<text x="611" y="358.0" text-anchor="end" font-size="12" fill="#16324d">0</text>
+<path d="M623 354.0h445" stroke="#cad6e2"/>
+<text x="611" y="320.6666666666667" text-anchor="end" font-size="12" fill="#16324d">20</text>
+<path d="M623 316.6666666666667h445" stroke="#cad6e2"/>
+<text x="611" y="283.33333333333337" text-anchor="end" font-size="12" fill="#16324d">40</text>
+<path d="M623 279.33333333333337h445" stroke="#cad6e2"/>
+<text x="611" y="246.0" text-anchor="end" font-size="12" fill="#16324d">60</text>
+<path d="M623 242.0h445" stroke="#cad6e2"/>
+<text x="611" y="208.66666666666669" text-anchor="end" font-size="12" fill="#16324d">80</text>
+<path d="M623 204.66666666666669h445" stroke="#cad6e2"/>
+<text x="611" y="171.33333333333331" text-anchor="end" font-size="12" fill="#16324d">100</text>
+<path d="M623 167.33333333333331h445" stroke="#cad6e2"/>
+<text x="611" y="134.0" text-anchor="end" font-size="12" fill="#16324d">120</text>
+<path d="M623 130.0h445" stroke="#cad6e2"/>
+<text x="623" y="110" text-anchor="start" font-size="13" fill="#526277">S</text>
+<polyline points="623.0,348.1 712.0,343.1 801.0,333.1 890.0,312.7 979.0,273.0 1068.0,195.8" stroke="#526277" stroke-width="3" fill="none"/>
+<circle cx="623.0" cy="348.1" r="4" fill="#526277"/>
+<circle cx="712.0" cy="343.1" r="4" fill="#526277"/>
+<circle cx="801.0" cy="333.1" r="4" fill="#526277"/>
+<circle cx="890.0" cy="312.7" r="4" fill="#526277"/>
+<circle cx="979.0" cy="273.0" r="4" fill="#526277"/>
+<circle cx="1068.0" cy="195.8" r="4" fill="#526277"/>
+<text x="767" y="110" text-anchor="start" font-size="13" fill="#007e79">G256</text>
+<polyline points="623.0,349.6 712.0,344.9 801.0,335.8 890.0,318.1 979.0,282.1 1068.0,214.9" stroke="#007e79" stroke-width="3" fill="none"/>
+<circle cx="623.0" cy="349.6" r="4" fill="#007e79"/>
+<circle cx="712.0" cy="344.9" r="4" fill="#007e79"/>
+<circle cx="801.0" cy="335.8" r="4" fill="#007e79"/>
+<circle cx="890.0" cy="318.1" r="4" fill="#007e79"/>
+<circle cx="979.0" cy="282.1" r="4" fill="#007e79"/>
+<circle cx="1068.0" cy="214.9" r="4" fill="#007e79"/>
+<text x="911" y="110" text-anchor="start" font-size="13" fill="#b94a37">F256</text>
+<polyline points="623.0,347.7 712.0,341.7 801.0,330.3 890.0,307.7 979.0,263.0 1068.0,175.8" stroke="#b94a37" stroke-width="3" fill="none"/>
+<circle cx="623.0" cy="347.7" r="4" fill="#b94a37"/>
+<circle cx="712.0" cy="341.7" r="4" fill="#b94a37"/>
+<circle cx="801.0" cy="330.3" r="4" fill="#b94a37"/>
+<circle cx="890.0" cy="307.7" r="4" fill="#b94a37"/>
+<circle cx="979.0" cy="263.0" r="4" fill="#b94a37"/>
+<circle cx="1068.0" cy="175.8" r="4" fill="#b94a37"/>
+<text x="32" y="422" text-anchor="start" font-size="13" fill="#16324d">Cold  •  FSM1  •  MXFP4  •  MTP-1  •  LW は品質 FAIL の探索値  •  各点は保存試行の中央値</text>
+</g></svg>

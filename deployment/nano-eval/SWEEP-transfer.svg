@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="440" viewBox="0 0 1120 440">
+<rect width="1120" height="440" fill="#f8fafc"/><g font-family="sans-serif" fill="#16324d" font-size="14">
+<text x="32" y="39" text-anchor="start" font-size="22" fill="#16324d">8192 入力  •  W 上限とキャッシュ転用</text>
+<text x="78" y="80" text-anchor="start" font-size="17" fill="#16324d">Prefill  (tok/s)</text>
+<text x="78.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">G256</text>
+<text x="152.16666666666669" y="384" text-anchor="middle" font-size="12" fill="#16324d">G1024</text>
+<text x="226.33333333333334" y="384" text-anchor="middle" font-size="12" fill="#16324d">G2048</text>
+<text x="300.5" y="384" text-anchor="middle" font-size="12" fill="#16324d">G4096</text>
+<text x="374.6666666666667" y="384" text-anchor="middle" font-size="12" fill="#16324d">G8192</text>
+<text x="448.8333333333333" y="384" text-anchor="middle" font-size="12" fill="#16324d">B8192</text>
+<text x="523.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">D8192</text>
+<text x="66" y="358.0" text-anchor="end" font-size="12" fill="#16324d">0</text>
+<path d="M78 354.0h445" stroke="#cad6e2"/>
+<text x="66" y="320.6666666666667" text-anchor="end" font-size="12" fill="#16324d">50</text>
+<path d="M78 316.6666666666667h445" stroke="#cad6e2"/>
+<text x="66" y="283.33333333333337" text-anchor="end" font-size="12" fill="#16324d">100</text>
+<path d="M78 279.33333333333337h445" stroke="#cad6e2"/>
+<text x="66" y="246.0" text-anchor="end" font-size="12" fill="#16324d">150</text>
+<path d="M78 242.0h445" stroke="#cad6e2"/>
+<text x="66" y="208.66666666666669" text-anchor="end" font-size="12" fill="#16324d">200</text>
+<path d="M78 204.66666666666669h445" stroke="#cad6e2"/>
+<text x="66" y="171.33333333333331" text-anchor="end" font-size="12" fill="#16324d">250</text>
+<path d="M78 167.33333333333331h445" stroke="#cad6e2"/>
+<text x="66" y="134.0" text-anchor="end" font-size="12" fill="#16324d">300</text>
+<path d="M78 130.0h445" stroke="#cad6e2"/>
+<text x="78" y="110" text-anchor="start" font-size="13" fill="#007e79">GPU → 単面 → 2面</text>
+<polyline points="78.0,271.8 152.2,249.1 226.3,238.4 300.5,224.8 374.7,201.0 448.8,147.7 523.0,147.7" stroke="#007e79" stroke-width="3" fill="none"/>
+<circle cx="78.0" cy="271.8" r="4" fill="#007e79"/>
+<circle cx="152.2" cy="249.1" r="4" fill="#007e79"/>
+<circle cx="226.3" cy="238.4" r="4" fill="#007e79"/>
+<circle cx="300.5" cy="224.8" r="4" fill="#007e79"/>
+<circle cx="374.7" cy="201.0" r="4" fill="#007e79"/>
+<circle cx="448.8" cy="147.7" r="4" fill="#007e79"/>
+<circle cx="523.0" cy="147.7" r="4" fill="#007e79"/>
+<text x="623" y="80" text-anchor="start" font-size="17" fill="#16324d">LW 内の Expert 転送量  (MiB/入力)</text>
+<text x="623.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">G256</text>
+<text x="697.1666666666666" y="384" text-anchor="middle" font-size="12" fill="#16324d">G1024</text>
+<text x="771.3333333333334" y="384" text-anchor="middle" font-size="12" fill="#16324d">G2048</text>
+<text x="845.5" y="384" text-anchor="middle" font-size="12" fill="#16324d">G4096</text>
+<text x="919.6666666666667" y="384" text-anchor="middle" font-size="12" fill="#16324d">G8192</text>
+<text x="993.8333333333333" y="384" text-anchor="middle" font-size="12" fill="#16324d">B8192</text>
+<text x="1068.0" y="384" text-anchor="middle" font-size="12" fill="#16324d">D8192</text>
+<text x="611" y="358.0" text-anchor="end" font-size="12" fill="#16324d">0</text>
+<path d="M623 354.0h445" stroke="#cad6e2"/>
+<text x="611" y="313.2" text-anchor="end" font-size="12" fill="#16324d">30</text>
+<path d="M623 309.2h445" stroke="#cad6e2"/>
+<text x="611" y="268.4" text-anchor="end" font-size="12" fill="#16324d">60</text>
+<path d="M623 264.4h445" stroke="#cad6e2"/>
+<text x="611" y="223.6" text-anchor="end" font-size="12" fill="#16324d">90</text>
+<path d="M623 219.6h445" stroke="#cad6e2"/>
+<text x="611" y="178.79999999999998" text-anchor="end" font-size="12" fill="#16324d">120</text>
+<path d="M623 174.79999999999998h445" stroke="#cad6e2"/>
+<text x="611" y="134.0" text-anchor="end" font-size="12" fill="#16324d">150</text>
+<path d="M623 130.0h445" stroke="#cad6e2"/>
+<text x="623" y="110" text-anchor="start" font-size="13" fill="#aa5626">補充・全層 DMA</text>
+<polyline points="623.0,158.4 697.2,219.7 771.3,241.8 845.5,265.5 919.7,298.4 993.8,345.7 1068.0,345.7" stroke="#aa5626" stroke-width="3" fill="none"/>
+<circle cx="623.0" cy="158.4" r="4" fill="#aa5626"/>
+<circle cx="697.2" cy="219.7" r="4" fill="#aa5626"/>
+<circle cx="771.3" cy="241.8" r="4" fill="#aa5626"/>
+<circle cx="845.5" cy="265.5" r="4" fill="#aa5626"/>
+<circle cx="919.7" cy="298.4" r="4" fill="#aa5626"/>
+<circle cx="993.8" cy="345.7" r="4" fill="#aa5626"/>
+<circle cx="1068.0" cy="345.7" r="4" fill="#aa5626"/>
+<text x="32" y="422" text-anchor="start" font-size="13" fill="#16324d">Cold  •  FSM1  •  MXFP4  •  MTP-1  •  LW は品質 FAIL の探索値  •  各点は保存試行の中央値</text>
+</g></svg>

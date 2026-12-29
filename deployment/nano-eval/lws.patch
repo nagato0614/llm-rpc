@@ -1,0 +1,111 @@
+--- a/llama-context.cpp
++++ b/llama-context.cpp
+@@ -1,3 +1,4 @@
++#include "lws.h"
+ #include <atomic>
+ static std::atomic<bool> nano_lw_active{false};
+ extern "C" __attribute__((visibility("default"))) void nano_lw_arm(bool);
+@@ -2214,7 +2215,7 @@
+
+     if (nano_lw::layer > 0) {
+         GGML_ASSERT(ggml_nbytes(nano_lw::input) == ubatch.n_tokens*nano_lw::stride);
+-        ggml_backend_tensor_set(nano_lw::input, nano_lw::row, 0, ggml_nbytes(nano_lw::input));
++        { auto t0=ggml_time_us(); ggml_backend_tensor_set(nano_lw::input, nano_lw::row, 0, ggml_nbytes(nano_lw::input)); sweep::residual_us+=ggml_time_us()-t0; }
+     }
+     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+     if (status != GGML_STATUS_SUCCESS) {
+@@ -2786,11 +2787,17 @@
+         ggml_status status;
+
+         if (lw) nano_lw::row = (uint8_t *) residual.data() + n_tokens_prev*nano_lw::stride;
++        if (lw && sweep::check) {
++            for (uint32_t j=0; j<ubatch.n_tokens; ++j) {
++                GGML_ASSERT(ubatch.pos[j] == first.pos[0]+n_tokens_prev+j && ubatch.seq_id[j][0]==seq);
++            }
++        }
+         const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
+
+         if (!res) {
+             if (lw) {
+                 synchronize();
++                sweep::finish(false);
+                 nano_lw::reset();
+                 gf_res_prev_active = nullptr;
+                 GGML_ASSERT(memory->seq_rm(seq, 0, -1));
+@@ -2833,7 +2840,11 @@
+             ggml_backend_sched_synchronize(sched.get());
+             auto * out = res->get_embd();
+             GGML_ASSERT(out->type == GGML_TYPE_F32 && ggml_nbytes(out) == ubatch.n_tokens*nano_lw::stride);
+-            ggml_backend_tensor_get(out, nano_lw::row, 0, ggml_nbytes(out));
++            { auto t0=ggml_time_us(); ggml_backend_tensor_get(out, nano_lw::row, 0, ggml_nbytes(out)); sweep::residual_us+=ggml_time_us()-t0; }
++            if (sweep::check) {
++                auto * values = (const float *) nano_lw::row;
++                for (int64_t j=0;j<ggml_nelements(out);++j) GGML_ASSERT(std::isfinite(values[j]));
++            }
+             n_tokens_prev += ubatch.n_tokens;
+             continue;
+         }
+@@ -2973,8 +2984,13 @@
+         n_outputs_prev += n_outputs;
+         n_tokens_prev  += ubatch.n_tokens;
+     } while (mctx->next());
++        if (lw) {
++            GGML_ASSERT(n_tokens_prev==n_tokens_all);
++            ++sweep::passes;
++        }
+     }
+     if (lw) {
++        sweep::finish(true);
+         nano_lw::reset();
+         gf_res_prev_active = nullptr;
+         fprintf(stderr, "LWEND %lld\n", (long long) n_tokens_prev);
+--- a/llama-moe-cache.cpp
++++ b/llama-moe-cache.cpp
+@@ -1,3 +1,5 @@
++#include "lws.h"
++#include "lws-cuda.h"
+ #include "lw.h"
+ #include "llama-moe-cache.h"
+ #include "nano-balance.h"
+@@ -2517,6 +2519,18 @@
+         ggml_backend_synchronize(backend);
+
+         const int64_t ready_us = profile ? ggml_time_us() : 0;
++        const bool scan = nano_lw::layer >= 0;
++        if (scan) {
++            GGML_ASSERT(il == nano_lw::layer && pil == il && il < 40 && g.lru.n_expert==512);
++            auto & st = sweep::stats[il];
++            ++st.calls;
++            st.tokens += n_tokens;
++            st.pairs += ids.size();
++            GGML_ASSERT(ids.size()==(size_t)n_tokens*n_used);
++            if (sweep::faces) {
++                #include "lws-stage.inc"
++            }
++        }
+         const int32_t occupied = g.lru.n_filled;
+         const int64_t position = g.lru.clock[pil];
+         int64_t reuse_sum = 0;
+@@ -2614,6 +2628,22 @@
+         // the next copy synchronizes the backend before it changes the slot map again
+         ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
+
++        if (scan) {
++            auto & ss=sweep::stats[il];
++            ss.hits+=n_hit;
++            ss.fills+=fills.size();
++            ss.cpu+=cpu.size();
++            ss.bytes+=bytes;
++            for (const auto & fill:fills) ss.repeat+=ss.count[fill.expert]++>0;
++            if (sweep::check) {
++                for (auto e:ids) {
++                    int slot=g.lru.slot_map[pil][e];
++                    GGML_ASSERT(slot>=0);
++                    if (slot<g.n_slots) { GGML_ASSERT(g.lru.key_of[slot]==g.lru.make_key(pil,e)); }
++                    else { GGML_ASSERT(l.cpu_map && ((int32_t *)l.cpu_map->data)[e]==e); }
++                }
++            }
++        }
+         if (nano_lw::tap && il == 3 && n_tokens > 1) {
+             std::vector<uint8_t> placement;
+             for (auto e : ids) placement.push_back(g.lru.slot_map[pil][e] < g.lru.n_slots);
