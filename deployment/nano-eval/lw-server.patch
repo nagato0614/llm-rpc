@@ -1,0 +1,35 @@
+--- a/server-context.cpp
++++ b/server-context.cpp
+@@ -1,3 +1,4 @@
++#include <dlfcn.h>
+ #include "server-context.h"
+ #include <atomic>
+ #include <thread>
+@@ -4285,7 +4286,7 @@
+         });
+
+         // process in chunks of params.n_batch
+-        int32_t n_batch  = llama_n_batch(ctx_tgt);
++        int32_t n_batch  = std::min<int32_t>(256, llama_n_batch(ctx_tgt));
+         int32_t n_ubatch = llama_n_ubatch(ctx_tgt);
+
+         auto & alora_scale       = batch.alora_scale;
+@@ -4784,6 +4785,18 @@
+
+                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
+
++                    // One private slot. Include the replayed tail in the decision.
++                    const int fresh = slot.task->n_tokens() - slot.stats.n_prompt_cached;
++                    const char * threshold = getenv("NANO_LW_THRESHOLD");
++                    const bool use_lw = getenv("NANO_LW") && fresh > n_ubatch &&
++                        (!threshold || fresh >= atoi(threshold)) && !has_mtmd;
++                    if (use_lw) n_batch = llama_n_batch(ctx_tgt);
++                    if (!slot.stats.n_prompt_processed) {
++                        fprintf(stderr, "LWREQUEST %d %d %d %d\n", fresh, (int)slot.stats.n_prompt_cached, use_lw, n_batch);
++                    }
++                    static auto arm = reinterpret_cast<void (*)(bool)>(dlsym(RTLD_DEFAULT, "nano_lw_arm"));
++                    GGML_ASSERT(arm);
++                    arm(use_lw);
+                     // add prompt tokens for processing in the current batch
+                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
+                         // get next token to process

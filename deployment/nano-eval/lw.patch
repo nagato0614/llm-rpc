@@ -1,0 +1,514 @@
+--- a/llama-context.cpp
++++ b/llama-context.cpp
+@@ -1,3 +1,8 @@
++#include <atomic>
++static std::atomic<bool> nano_lw_active{false};
++extern "C" __attribute__((visibility("default"))) void nano_lw_arm(bool);
++extern "C" void nano_lw_arm(bool active) { nano_lw_active.store(active); }
++#include "lw.h"
+ #include "llama-context.h"
+
+ #include "ggml.h"
+@@ -9,7 +14,7 @@
+ #include "llama-memory.h"
+ #include "llama-mmap.h"
+ #include "llama-model.h"
+-#include "llama-moe-cache.h"
++
+ #include "llama-expert-parallel.h"
+ #include "llama-ext.h"
+ #include "llama-sampler.h"
+@@ -2157,7 +2162,16 @@
+         //const auto t_start_us = ggml_time_us();
+
+         try {
++            nano_lw::taps.clear();
+             gf = model.build_graph(gparams);
++            if (nano_lw::layer >= 0 && gf) {
++                auto * ctx = res->get_ctx();
++                for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
++                    if (t->flags & GGML_TENSOR_FLAG_INPUT) {
++                        ggml_build_forward_expand(gf, ggml_view_1d(ctx, t, ggml_nelements(t), 0));
++                    }
++                }
++            }
+         } catch (const std::exception & err) {
+             LLAMA_LOG_ERROR("%s: failed to build graph: %s\n", __func__, err.what());
+             gf = nullptr;
+@@ -2198,6 +2212,10 @@
+         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
+     }
+
++    if (nano_lw::layer > 0) {
++        GGML_ASSERT(ggml_nbytes(nano_lw::input) == ubatch.n_tokens*nano_lw::stride);
++        ggml_backend_tensor_set(nano_lw::input, nano_lw::row, 0, ggml_nbytes(nano_lw::input));
++    }
+     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+     if (status != GGML_STATUS_SUCCESS) {
+         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
+@@ -2205,6 +2223,15 @@
+         return nullptr;
+     }
+
++    if (!nano_lw::taps.empty()) {
++        ggml_backend_sched_synchronize(sched.get());
++        for (const auto & t : nano_lw::taps) {
++            std::vector<uint8_t> data(ggml_nbytes(t.tensor));
++            ggml_backend_tensor_get(t.tensor, data.data(), 0, data.size());
++            fprintf(stderr, "LWTAP %d %s %d %zu %llu\n", t.il, t.name, ubatch.pos[0], data.size(),
++                    nano_lw::hash(data.data(), data.size()));
++        }
++    }
+     ret = GGML_STATUS_SUCCESS;
+
+     return res;
+@@ -2711,6 +2738,32 @@
+         ggml_backend_event_wait(h_nextn_backend, ev_h_nextn_read.get());
+     }
+
++    const auto & first = mctx->get_ubatch();
++    const bool lw = nano_lw_active.load() && n_tokens_all > cparams.n_ubatch && first.token && first.pos &&
++        first.n_seqs_unq == 1 && !first.has_embd() && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT &&
++        n_outputs_all <= 1 && !has_samplers && !cparams.embeddings && !layer_inp_dev;
++    const int passes = lw ? model.hparams.n_layer() : 1;
++    std::vector<float> residual;
++    std::vector<uint8_t> checkpoint;
++    const int seq = lw ? first.seq_id[0][0] : 0;
++    if (lw) {
++        nano_lw::stride = sizeof(float)*model.hparams.n_embd*3;
++        residual.resize(n_tokens_all*nano_lw::stride/sizeof(float));
++        if (first.pos[0] > 0) {
++            synchronize();
++            checkpoint.resize(state_seq_get_size(seq, 0));
++            if (state_seq_get_data(seq, checkpoint.data(), checkpoint.size(), 0) != checkpoint.size()) return -3;
++        }
++        fprintf(stderr, "LWBEGIN %u %d %d\n", n_tokens_all, first.pos[0], passes);
++    }
++    for (int pass = 0; pass < passes; ++pass) {
++        if (lw) {
++            nano_lw::layer = pass;
++            nano_lw::gpu = getenv("NANO_LW_GPU") != nullptr;
++            gf_res_prev_active = nullptr;
++            n_tokens_prev = 0;
++            if (pass) GGML_ASSERT(mctx->rewind());
++        }
+     do {
+         const auto & ubatch = mctx->get_ubatch();
+
+@@ -2732,9 +2785,20 @@
+
+         ggml_status status;
+
++        if (lw) nano_lw::row = (uint8_t *) residual.data() + n_tokens_prev*nano_lw::stride;
+         const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
+
+         if (!res) {
++            if (lw) {
++                synchronize();
++                nano_lw::reset();
++                gf_res_prev_active = nullptr;
++                GGML_ASSERT(memory->seq_rm(seq, 0, -1));
++                if (!checkpoint.empty()) {
++                    GGML_ASSERT(state_seq_set_data(seq, checkpoint.data(), checkpoint.size(), 0) == checkpoint.size());
++                }
++                return status == GGML_STATUS_ABORTED ? 2 : -3;
++            }
+             // the last ubatch failed or was aborted -> remove all positions of that ubatch from the memory module
+             llama_pos pos_min[LLAMA_MAX_SEQ];
+             for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
+@@ -2765,6 +2829,14 @@
+             }
+         }
+
++        if (lw && pass + 1 < passes) {
++            ggml_backend_sched_synchronize(sched.get());
++            auto * out = res->get_embd();
++            GGML_ASSERT(out->type == GGML_TYPE_F32 && ggml_nbytes(out) == ubatch.n_tokens*nano_lw::stride);
++            ggml_backend_tensor_get(out, nano_lw::row, 0, ggml_nbytes(out));
++            n_tokens_prev += ubatch.n_tokens;
++            continue;
++        }
+         // plot the computation graph in dot format (for debugging purposes)
+         //if (n_past%100 == 0) {
+         //    ggml_graph_dump_dot(gf, NULL, "llama.dot");
+@@ -2901,6 +2973,12 @@
+         n_outputs_prev += n_outputs;
+         n_tokens_prev  += ubatch.n_tokens;
+     } while (mctx->next());
++    }
++    if (lw) {
++        nano_lw::reset();
++        gf_res_prev_active = nullptr;
++        fprintf(stderr, "LWEND %lld\n", (long long) n_tokens_prev);
++    }
+
+     if (layer_inp_dev && ev_layer_inp_written) {
+         ggml_backend_event_record(ev_layer_inp_written.get(), layer_inp_backend);
+--- a/llama-kv-cache.cpp
++++ b/llama-kv-cache.cpp
+@@ -3194,10 +3194,28 @@
+         return true;
+     }
+
++    if (replay) {
++        n_kv      = n_kv_hist[i_cur].first;
++        n_kv_rows = n_kv_hist[i_cur].second;
++        return true;
++    }
++
+     kv->apply_ubatch(sinfos[i_cur], ubatches[i_cur]);
+     n_kv      = kv->get_n_kv(sinfos[i_cur]);
+     n_kv_rows = kv->get_n_kv_rows(ubatches[i_cur]);
++
++    n_kv_hist.resize(ubatches.size());
++    n_kv_hist[i_cur] = { n_kv, n_kv_rows };
++
++    return true;
++}
+
++bool llama_kv_cache_context::rewind() {
++    if (ubatches.empty() || n_kv_hist.size() != ubatches.size()) {
++        return false;
++    }
++    i_cur  = 0;
++    replay = true;
+     return true;
+ }
+
+--- a/llama-kv-cache.h
++++ b/llama-kv-cache.h
+@@ -421,6 +421,7 @@
+
+     bool next()  override;
+     bool apply() override;
++    bool rewind() override;
+
+     llama_memory_status  get_status() const override;
+     const llama_ubatch & get_ubatch() const override;
+@@ -508,4 +509,8 @@
+
+     // see llama_kv_cache::get_n_kv_rows
+     uint32_t n_kv_rows = 0;
++
++    // layer-wise prefill: n_kv and n_kv_rows of each ubatch in the first pass, replayed after rewind()
++    bool replay = false;
++    std::vector<std::pair<int32_t, uint32_t>> n_kv_hist;
+ };
+--- a/llama-memory-hybrid-idx.cpp
++++ b/llama-memory-hybrid-idx.cpp
+@@ -381,6 +381,17 @@
+ }
+
+ llama_memory_hybrid_idx::~llama_memory_hybrid_idx() = default;
++
++void llama_memory_hybrid_idx::kpool_layout_set(const kpool_layout & lay) {
++    GGML_ASSERT(kpool_lay != nullptr);
++
++    *kpool_lay = lay;
++}
++
++struct llama_memory_hybrid_idx_context::kpool_hist {
++    std::vector<llama_memory_hybrid_idx::kpool_layout> lay;
++    std::vector<kpool_state> st;
++};
+
+ const llama_memory_hybrid_idx::kpool_layout & llama_memory_hybrid_idx::kpool_layout_get() const {
+     GGML_ASSERT(kpool_lay != nullptr);
+@@ -595,7 +606,7 @@
+
+ bool llama_memory_hybrid_idx_context::next() {
+     // Clear only after a successful ubatch.
+-    if (i_cur == 0 && mem != nullptr) {
++    if (!replay && i_cur == 0 && mem != nullptr) {
+         mem->mem_idx_stale_clear();
+     }
+
+@@ -615,6 +626,15 @@
+         res = res & ctx_idx->apply();
+     }
+
++    if (res && kpool_track() && replay) {
++        GGML_ASSERT(kpool_h && i_cur < kpool_h->st.size());
++        mem->kpool_layout_set(kpool_h->lay[i_cur]);
++        *kpool_st = kpool_h->st[i_cur];
++        i_kpool   = i_cur;
++        return res;
++    }
++
++
+     if (reserve_stale) {
+         mem->kpool_reserve_done();
+     }
+@@ -627,9 +647,32 @@
+         }
+         kpool_build_state(get_ubatch());
+         i_kpool  = i_cur;
++        if (!kpool_h) {
++            kpool_h = std::make_unique<kpool_hist>();
++        }
++        kpool_h->lay.resize(i_cur + 1);
++        kpool_h->st.resize(i_cur + 1);
++        kpool_h->lay[i_cur] = mem->kpool_layout_get();
++        kpool_h->st[i_cur]  = *kpool_st;
++
+     }
+
+     return res;
++}
++
++bool llama_memory_hybrid_idx_context::rewind() {
++    if (ctx_idx && !ctx_idx->rewind()) {
++        return false;
++    }
++    if (kpool_track() && (!kpool_h || kpool_h->st.size() < i_cur)) {
++        return false;
++    }
++    if (!llama_memory_hybrid_context::rewind()) {
++        return false;
++    }
++    i_cur  = 0;
++    replay = true;
++    return true;
+ }
+
+ llama_memory_status llama_memory_hybrid_idx_context::get_status() const {
+--- a/llama-memory-hybrid-idx.h
++++ b/llama-memory-hybrid-idx.h
+@@ -93,6 +93,7 @@
+
+     const kpool_layout & kpool_layout_update();
+     const kpool_layout & kpool_layout_get() const;
++    void kpool_layout_set(const kpool_layout & lay);
+
+     // Most pools the layout can hold, the graph reserve is made for it.
+     // A stream of N cells gives N / kpool pools while each cell has one sequence. Sequences that share cells
+@@ -194,6 +195,7 @@
+
+     bool next()  override;
+     bool apply() override;
++    bool rewind() override;
+
+     llama_memory_status get_status() const override;
+
+@@ -252,6 +254,11 @@
+     // Whether this context tracks k-pool states.
+     bool kpool_track() const;
+
++    // layer-wise prefill: the k-pool layout and state after each ubatch of the first pass, restored by apply() after rewind()
++    struct kpool_hist;
++    std::unique_ptr<kpool_hist> kpool_h;
++    bool replay = false;
++
+     // Positions each sequence must re-pool from, cleared only after the first ubatch succeeds
+     llama_memory_hybrid_idx::stale_pos_t mem_idx_stale_batch = llama_memory_hybrid_idx::stale_pos_clean();
+ };
+--- a/llama-memory-hybrid.cpp
++++ b/llama-memory-hybrid.cpp
+@@ -266,6 +266,14 @@
+     res = res & ctx_recr->apply();
+
+     return res;
++}
++
++bool llama_memory_hybrid_context::rewind() {
++    if (!ctx_attn->rewind() || !ctx_recr->rewind()) {
++        return false;
++    }
++    i_next = 0;
++    return true;
+ }
+
+ llama_memory_status llama_memory_hybrid_context::get_status() const {
+--- a/llama-memory-hybrid.h
++++ b/llama-memory-hybrid.h
+@@ -117,6 +117,7 @@
+
+     bool next()  override;
+     bool apply() override;
++    bool rewind() override;
+
+     llama_memory_status  get_status() const override;
+     const llama_ubatch & get_ubatch() const override;
+--- a/llama-memory-recurrent.cpp
++++ b/llama-memory-recurrent.cpp
+@@ -1445,11 +1445,34 @@
+         return true;
+     }
+
++    if (replay) {
++        const snapshot & s = snapshots[i_next];
++        mem->cells  = s.cells;
++        mem->rs_idx = s.rs_idx;
++        mem->head   = s.head;
++        mem->n      = s.n;
++        mem->used   = s.used;
++        mem->rs_z   = s.rs_z;
++        return true;
++    }
++
+     mem->find_slot(ubatches[i_next]);
+
++    snapshots.resize(ubatches.size());
++    snapshots[i_next] = { mem->cells, mem->rs_idx, mem->head, mem->n, mem->used, mem->rs_z };
++
+     return true;
+ }
+
++bool llama_memory_recurrent_context::rewind() {
++    if (ubatches.empty() || snapshots.size() != ubatches.size()) {
++        return false;
++    }
++    i_next = 0;
++    replay = true;
++    return true;
++}
++
+ llama_memory_status llama_memory_recurrent_context::get_status() const {
+     return status;
+ }
+--- a/llama-memory-recurrent.h
++++ b/llama-memory-recurrent.h
+@@ -180,6 +180,7 @@
+
+     bool next()  override;
+     bool apply() override;
++    bool rewind() override;
+
+     llama_memory_status  get_status() const override;
+     const llama_ubatch & get_ubatch() const override;
+@@ -216,6 +217,18 @@
+
+     std::vector<llama_ubatch> ubatches;
+
++    // layer-wise prefill: the cell state find_slot() left for each ubatch in the first pass, restored after rewind()
++    struct snapshot {
++        std::vector<llama_memory_recurrent::mem_cell> cells;
++        std::vector<uint32_t> rs_idx;
++        uint32_t head;
++        uint32_t n;
++        uint32_t used;
++        int32_t  rs_z;
++    };
++    bool replay = false;
++    std::vector<snapshot> snapshots;
++
+     //
+     // data needed for building the compute graph for the current ubatch:
+     // TODO: extract all the state like `head` and `n` here
+--- a/llama-memory.h
++++ b/llama-memory.h
+@@ -95,6 +95,11 @@
+
+     // get the status of the memory context - used for error handling and checking if any updates would be applied
+     virtual llama_memory_status get_status() const = 0;
++
++    // go back to the first ubatch for another pass over a group of layers (layer-wise prefill)
++    // the later apply() calls replay the state the first pass applied, instead of applying the ubatches again
++    // return false if not supported
++    virtual bool rewind() { return false; }
+ };
+
+ using llama_memory_context_ptr = std::unique_ptr<llama_memory_context_i>;
+--- a/llama-moe-cache.cpp
++++ b/llama-moe-cache.cpp
+@@ -1,3 +1,4 @@
++#include "lw.h"
+ #include "llama-moe-cache.h"
+ #include "nano-balance.h"
+
+@@ -290,7 +291,7 @@
+
+         // the misses with the lowest CRF are left to the CPU, a miss that keeps being used gains CRF and enters the cache
+         // all misses are used at the same clock, so their CRF compare without decay
+-        const size_t n_c = fid.table ? fid.select(misses) : std::min(n_cpu(misses.size()), misses.size());
++        const size_t n_c = nano_lw::gpu ? 0 : fid.table ? fid.select(misses) : std::min(n_cpu(misses.size()), misses.size());
+         if (n_c > 0) {
+             if (!fid.table) std::sort(misses.begin(), misses.end(), [&](int32_t a, int32_t b) {
+                 const float crf_a = crf[make_key(il, a)];
+@@ -2613,6 +2614,15 @@
+         // the next copy synchronizes the backend before it changes the slot map again
+         ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
+
++        if (nano_lw::tap && il == 3 && n_tokens > 1) {
++            std::vector<uint8_t> placement;
++            for (auto e : ids) placement.push_back(g.lru.slot_map[pil][e] < g.lru.n_slots);
++            fprintf(stderr, "LWIDS %llu %llu %zu\n", nano_lw::hash(ids.data(), ids.size()*sizeof(int32_t)),
++                    nano_lw::hash(placement.data(), placement.size()), cpu.size());
++        }
++        if (nano_lw::trace && n_tokens > 1) {
++            fprintf(stderr, "LWEX %d %lld %zu %zu %zu %zu\n", il, (long long) n_tokens, n_hit, fills.size(), cpu.size(), bytes);
++        }
+         if (fid.diagnostic) {
+             fid.report(n_tokens, n_hit, cpu, fills, fills.size() - (g.lru.n_filled - occupied), bytes);
+         }
+--- a/nemochonk.cpp
++++ b/nemochonk.cpp
+@@ -1,3 +1,4 @@
++#include "lw.h"
+ #include "models.h"
+ #include "llama-expert-parallel.h"
+ #include "llama-moe-cache.h"
+@@ -223,6 +224,11 @@
+         throw std::runtime_error("missing NemoChonk weights for the requested context");
+     }
+     auto * inp = build_inp_mem_hybrid();
++    if (nano_lw::layer >= 0 && nano_lw::layer + 1 < n_layer) {
++        res->t_embd = build_trunk(inp);
++        ggml_build_forward_expand(gf, res->t_embd);
++        return;
++    }
+     auto * ids = build_inp_out_ids();
+     auto * x = draft ? build_mtp(inp) : build_trunk(inp);
+     if (crop_before_nextn(ids)) {
+@@ -239,10 +245,17 @@
+ }
+
+ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybrid * inp) {
+-    auto * x = build_inp_embd(model.tok_embd);
++    auto * x = nano_lw::layer > 0 ? nullptr : build_inp_embd(model.tok_embd);
+
+     const int64_t n_stream = hparams.dsv4_hc_mult;
+-    auto * streams = ggml_repeat_4d(ctx0, ggml_reshape_2d(ctx0, x, 1, n_embd*n_tokens), n_stream, n_embd*n_tokens, 1, 1);
++    ggml_tensor * streams;
++    if (x) {
++        streams = ggml_repeat_4d(ctx0, ggml_reshape_2d(ctx0, x, 1, n_embd*n_tokens), n_stream, n_embd*n_tokens, 1, 1);
++    } else {
++        streams = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_stream, n_embd*n_tokens);
++        ggml_set_input(streams);
++        nano_lw::input = streams;
++    }
+     auto read = [&](ggml_tensor * weights, ggml_tensor * norm, int il) {
+         auto * sum = build_lora_mm(weights, streams);
+         return build_norm(ggml_reshape_2d(ctx0, sum, n_embd, n_tokens), norm, nullptr, LLM_NORM_RMS, il);
+@@ -254,6 +267,7 @@
+     };
+
+     for (int il = 0; il < n_layer; ++il) {
++        if (nano_lw::layer >= 0 && nano_lw::layer != il) continue;
+         const auto & l = model.layers[il];
+         auto * cur      = read(l.hc_attn_read, l.attn_norm, il);
+         auto * shortcut = l.hc_moe_read ? read(l.hc_moe_read, l.ffn_pre_exp_norm, il) : nullptr;
+@@ -299,6 +313,11 @@
+         if (l.ffn_norm) {
+             if (shortcut) {
+                 cur = build_moe(cur, shortcut, il, pending, shared);
++                if (nano_lw::tap && il == 3 && n_tokens > 1) {
++                    nano_lw::keep(il, "route", pending);
++                    nano_lw::keep(il, "shared", shared);
++                    nano_lw::keep(il, "sum", cur);
++                }
+             } else {
+                 cur = build_ffn(cur,
+                         l.ffn_up,   nullptr,
+@@ -309,7 +328,11 @@
+             }
+             write(l.hc_ffn_mix, l.hc_ffn_write, cur);
+         }
++        if (nano_lw::tap && il <= 3 && n_tokens > 1) {
++            nano_lw::keep(il, "hc", streams);
++        }
+         cb(streams, "l_out", il);
++        if (nano_lw::layer >= 0 && il + 1 < n_layer) return streams;
+     }
+     return read(model.hc_head_read, model.output_norm, -1);
+ }
