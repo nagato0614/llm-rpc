@@ -1,0 +1,47 @@
+{
+  "run": "20261230-032838-87d1c8",
+  "counts": {
+    "0-plain": 16,
+    "0-stable": 16,
+    "0-l2-original": 16,
+    "1-l2-original": 16,
+    "1-stable": 16,
+    "1-plain": 16
+  },
+  "ledger": "b42559368de8702df417d5a4de29cd1a04227c14b6564e7ca8af605fcbccb241",
+  "protocol": "11e504e6a48f6b136553ba86f11490e14f170b59f776c6e6807d875ea513c69c",
+  "grader": "bed5b8e5230d9ce058c9cebe8da3e78dcd2701096b3ad6059b78279956352446",
+  "templates": [
+    "2300015beba07d5bc4b9693cf671360ac28f0457fb04c5fd5e1032751baf5b91"
+  ],
+  "elapsed": 2867.3071581420954,
+  "blocks": {
+    "0-plain": {
+      "identity": "5ef52b448065e9b80c5d0724f08e8b3d54621cdf8340974594516d47f092af11",
+      "manifest": "90ce444733b1d88f2270af37563639beacb611648011b57768548b5f26f21693"
+    },
+    "0-stable": {
+      "identity": "37ea092dbd922c087239650ce9b712c7230175bd0498c8655da7d9e08fe76b47",
+      "manifest": "ab62c27d5b5d461f03b4b6c7053de632db1430028d9a927ead49c784d9f75986"
+    },
+    "0-l2-original": {
+      "identity": "5b1c7f187d12638a449de0eb997db93a33d1a78fc5fc29e5b13d3147306a5d57",
+      "manifest": "a40cc0bc3d16c7ff85f157740083730852e0530eb624f021c19549a2598612a3"
+    },
+    "1-l2-original": {
+      "identity": "e2fa04a35d956afef811059057a5882d41b69491cf1469cb91264aa608e1470c",
+      "manifest": "9a58b3ff09d0db80e30095414dafaaaa99431301d37cee5acee177ed84118bb3"
+    },
+    "1-stable": {
+      "identity": "0c4c35947ff40c3ec0919e48136e1e32d90cf83057693adf5cea4092bb2ae710",
+      "manifest": "9e17b1bb3b2d6dc4db95bc0464efbf8ead39cc037cafbc5f712088cc0e2975b2"
+    },
+    "1-plain": {
+      "identity": "f4db15314864ce19a354ab8bcd593fd44df8ffc07fda7ff888aa617bc4057cc1",
+      "manifest": "5d07406590d4fd1620adddf285c404f75316e8f7d2a3cfda5fc3e0491f85c2eb"
+    }
+  },
+  "plain": "24f14e488bc5a12ed8d66845f834a95ce9d320a976912bb03c5bf7eefe63a117",
+  "stable": "087c743c6ecbbf965c0baaa586e228c4b569ce2f6955870a80d5d4492f3852b0",
+  "stable_version": "FSM1-087c743c6ecb"
+}

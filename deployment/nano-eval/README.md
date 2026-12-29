@@ -124,6 +124,12 @@ sequenceDiagram
 
 結果はresults/report-*.jsonと試行別のresult.json、server.log、telemetry.jsonlに残す。単独診断の結果には diagnostic=true が付く。試行キーは物理条件、構成とバイナリのハッシュ、データmanifest、試行番号、停止条件、評価コードで決まる。同じ条件と停止方針ならDecodeとE2Eの共通試行を再利用できる。再開は同一コマンド。中断したワークロードは先頭から再実行する。失敗した試行はattempt-*に残る。失敗時に自動で上位へ進まない。別の結果ディレクトリを使う並行起動は禁止。
 
+## 評価一覧
+
+- [Nano-Short v1](../Nano-Short/README.md)　正式登録済み。6分野32問、自由生成、コード実行、指示遵守、速度。[初回比較](../Nano-Short/RESULTS.md) ・ [基準台帳](../Nano-Short/references.json)
+- [数値評価](EVALUATION.md)　既存の数値品質判定は独立して維持。[L2](L2.md) のFAILに変更なし。
+- Nano-Long　長期実開発試験。従来の別管理を継続。
+
 ## 評価段階
 
 | 変更 | 推奨 |
